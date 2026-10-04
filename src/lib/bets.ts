@@ -9,6 +9,7 @@ import type { Candle, CoinId } from './types';
  * - Low  −T: mirror image. Reaching E − T wins T; otherwise the result is (E − C).
  *
  * The amount is in coins (qty): 1 ETH on a High +50 wins $50; 0.5 ETH wins $25. `amount` keeps the $ value at entry.
+ * One open High and one open Low per coin at a time; after a bet ends you can place a new one.
  * Virtual money only; the wallet starts at $0 and can go negative.
  */
 export type BetSide = 'high' | 'low';
@@ -84,8 +85,10 @@ export function createBet(input: NewBetInput, existing: Bet[]): Bet | { error: s
   if (!(input.qty > 0)) return { error: `Enter an amount of ${input.coin} above 0.` };
   if (!live.live || now > live.closeTime) return { error: 'Today’s candle has closed; wait for the new day.' };
   if (input.side === 'low' && input.target >= live.close) return { error: 'A Low target can’t be below $0.' };
-  const dup = existing.find((b) => b.coin === input.coin && b.side === input.side && b.dayOpen === live.openTime);
-  if (dup) return { error: `You already have a ${input.side === 'high' ? 'High' : 'Low'} prediction on ${input.coin} today.` };
+  // One OPEN bet per coin and side at a time; once it ends (target, close, or closed by you) you can bet again.
+  // An open bet from a day that has already ended is only waiting to be settled, so it doesn't block.
+  const dup = existing.find((b) => b.coin === input.coin && b.side === input.side && b.status === 'open' && b.dayClose >= now);
+  if (dup) return { error: `You already have an open ${input.side === 'high' ? 'High' : 'Low'} on ${input.coin}. Close it or wait for it to end.` };
   const entry = live.close;
   return {
     id: `${input.coin}-${input.side}-${live.openTime}-${now}`,

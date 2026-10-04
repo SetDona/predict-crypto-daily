@@ -142,6 +142,7 @@ export default function App() {
           onPlace={(side, target, qty) => (liveCandle ? wallet.place({ coin: ctl.coin, side, target, qty, live: liveCandle }) : 'Waiting for the live price…')}
           onOpenHistory={() => setWalletOpen(true)}
           onCloseBet={wallet.closeNow}
+          onSelectCoin={(c) => update({ coin: c })}
           liveByCoin={liveByCoin}
         />
 

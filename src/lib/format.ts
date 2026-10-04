@@ -66,3 +66,18 @@ export function fmtUsd(v: number): string {
 export function fmtQty(qty: number, coin: string): string {
   return `${qty.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${coin}`;
 }
+
+/** A duration: "<1m", "25m", "1h 32m", "2d 3h" */
+export function fmtDuration(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return '<1m';
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** Time of day in the viewer's zone, e.g. "6:12 PM". */
+export function fmtLocalTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}

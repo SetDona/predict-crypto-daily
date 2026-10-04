@@ -29,4 +29,12 @@ describe('format', () => {
     expect(fmtMoneyDiff(2650.88 - 2686.01, 2686.01)).toBe('\u2212$35.13');
     expect(fmtMoneyDiff(0.00000045, 0.00001234)).toBe('+$0.00000045');
   });
+
+  it('formats durations', async () => {
+    const { fmtDuration } = await import('./format');
+    expect(fmtDuration(20_000)).toBe('<1m');
+    expect(fmtDuration(25 * 60_000)).toBe('25m');
+    expect(fmtDuration(92 * 60_000)).toBe('1h 32m');
+    expect(fmtDuration(51 * 3_600_000)).toBe('2d 3h');
+  });
 });

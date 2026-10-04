@@ -92,11 +92,18 @@ describe('fairness of hit detection', () => {
 });
 
 describe('rules and wallet', () => {
-  it('allows one High and one Low per coin per day', () => {
+  it('allows one OPEN High and one open Low per coin; a new one once the previous ends', () => {
     const first = place('high', 50);
-    expect(createBet({ coin: 'ETH', side: 'high', target: 20, qty: 0.05, live: liveCandle(2015), now: placedAt }, [first])).toHaveProperty('error');
-    expect(createBet({ coin: 'ETH', side: 'low', target: 20, qty: 0.05, live: liveCandle(2015), now: placedAt }, [first])).not.toHaveProperty('error');
-    expect(createBet({ coin: 'BTC', side: 'high', target: 20, qty: 0.05, live: liveCandle(2015), now: placedAt }, [first])).not.toHaveProperty('error');
+    const again = { coin: 'ETH', side: 'high' as const, target: 20, qty: 0.05, live: liveCandle(2015), now: placedAt + 60_000 };
+    expect(createBet(again, [first])).toHaveProperty('error');
+    expect(createBet({ ...again, side: 'low' }, [first])).not.toHaveProperty('error');
+    expect(createBet({ ...again, coin: 'BTC' }, [first])).not.toHaveProperty('error');
+    // Closed by you (or target hit): the High slot is free again, the same day.
+    const closed = { ...first, status: 'settled' as const, reason: 'manual' as const, pnl: 3 };
+    expect(createBet(again, [closed])).not.toHaveProperty('error');
+    // An open bet from a day that already ended (waiting to settle) doesn't block today.
+    const stale = { ...first, dayOpen: first.dayOpen - DAY, dayClose: first.dayClose - DAY };
+    expect(createBet(again, [stale])).not.toHaveProperty('error');
   });
 
   it('rejects bad input and closed days', () => {

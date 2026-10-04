@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
 import { type Bet, type BetSide, type LivePrice, pnlAt, targetPrice } from '../lib/bets';
-import { fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty } from '../lib/format';
+import { fmtDuration, fmtLocalDateTime, fmtLocalTime, fmtMoneyDiff, fmtPrice, fmtQty } from '../lib/format';
 import { GREEN, RED } from '../lib/colors';
 import { StatusBadge } from './StatusBadge';
 import { CloseBetButton } from './CloseBetButton';
@@ -21,21 +21,23 @@ export function PredictBar(props: {
   onPlace: (side: BetSide, target: number, qty: number) => string | null;
   onOpenHistory: () => void;
   onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
+  /** Switch the dashboard to a coin (clicking a coin in the table). */
+  onSelectCoin: (coin: CoinId) => void;
   /** Live price per coin (the coin on screen and every coin with an open prediction). */
   liveByCoin: Record<string, LivePrice>;
   /** Typical daily moves from the estimate, shown as hints. */
   typical?: { high: number; low: number } | null;
 }) {
-  const { coin, live, liveFresh, bets, onPlace, onOpenHistory, onCloseBet, liveByCoin, typical } = props;
+  const { coin, live, liveFresh, bets, onPlace, onOpenHistory, onCloseBet, onSelectCoin, liveByCoin, typical } = props;
   const id = useId();
   const [side, setSide] = useState<BetSide>('high');
   const [target, setTarget] = useState('');
   const [qty, setQty] = useState('');
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
-  // One High and one Low per coin per day: sides already used today are locked.
-  const todayCoin = live ? bets.filter((b) => b.coin === coin && b.dayOpen === live.openTime) : [];
-  const used = { high: todayCoin.some((b) => b.side === 'high'), low: todayCoin.some((b) => b.side === 'low') };
+  // One open High and one open Low per coin at a time: a side with a running bet is locked until it ends.
+  const openCoin = live ? bets.filter((b) => b.coin === coin && b.status === 'open' && b.dayClose >= Date.now()) : [];
+  const used = { high: openCoin.some((b) => b.side === 'high'), low: openCoin.some((b) => b.side === 'low') };
   const bothUsed = used.high && used.low;
   useEffect(() => {
     if (used[side] && !used[side === 'high' ? 'low' : 'high']) setSide(side === 'high' ? 'low' : 'high');
@@ -50,8 +52,8 @@ export function PredictBar(props: {
   const reason = live && !live.live
     ? 'Today has closed. Predictions reopen when the new day starts.'
     : !live || !liveFresh ? 'Waiting for the live price…'
-    : bothUsed ? `You’ve placed both High and Low on ${coin} today.`
-    : used[side] ? `${side === 'high' ? 'High' : 'Low'} already placed on ${coin} today.` : null;
+    : bothUsed ? `You have an open High and Low on ${coin}. Close one (or wait for it to end) to bet again.`
+    : used[side] ? `You already have an open ${side === 'high' ? 'High' : 'Low'} on ${coin}.` : null;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,8 +84,8 @@ export function PredictBar(props: {
         <div className="segmented" role="group" aria-label="Side">
           {(['high', 'low'] as const).map((s) => (
             <button key={s} type="button" className="seg-btn" aria-pressed={side === s} disabled={used[s]} onClick={() => setSide(s)}
-              title={used[s] ? `${s === 'high' ? 'High' : 'Low'} already placed on ${coin} today` : undefined}>
-              {s === 'high' ? 'High' : 'Low'}{used[s] && <span className="seg-done"> · placed</span>}
+              title={used[s] ? `You have an open ${s === 'high' ? 'High' : 'Low'} on ${coin}` : undefined}>
+              {s === 'high' ? 'High' : 'Low'}{used[s] && <span className="seg-done"> · open</span>}
             </button>
           ))}
         </div>
@@ -122,13 +124,14 @@ export function PredictBar(props: {
           <table className="bets-table">
             <thead>
               <tr>
-                <th scope="col">Placed</th><th scope="col">Coin</th><th scope="col">Prediction</th><th scope="col">Amount</th>
-                <th scope="col">Entry → target</th><th scope="col">Closed</th><th scope="col">Status</th><th scope="col" className="num">Result</th><th scope="col"><span className="sr-only">Actions</span></th>
+                <th scope="col">Coin</th><th scope="col">Prediction</th><th scope="col">Amount</th><th scope="col">Time</th>
+                <th scope="col">Entry → hit</th><th scope="col">Status</th><th scope="col" className="num">Result</th><th scope="col"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {listed.map((b) => (
-                <BetRow key={b.id} b={b} price={liveByCoin[b.coin] ?? null} onCloseBet={onCloseBet} />
+                <BetRow key={b.id} b={b} price={liveByCoin[b.coin] ?? null} onCloseBet={onCloseBet}
+                  onSelectCoin={b.coin === coin ? undefined : onSelectCoin} />
               ))}
             </tbody>
           </table>
@@ -140,10 +143,12 @@ export function PredictBar(props: {
 
 const REASON = { target: 'target hit', close: 'day close', manual: 'closed by you' } as const;
 
-function BetRow({ b, price, onCloseBet }: {
+function BetRow({ b, price, onCloseBet, onSelectCoin }: {
   b: Bet;
   price: LivePrice | null;
   onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
+  /** Present when the row's coin isn't the one on screen. */
+  onSelectCoin?: (coin: CoinId) => void;
 }) {
   let detail = '';
   let result: number | null = null;
@@ -154,14 +159,31 @@ function BetRow({ b, price, onCloseBet }: {
   } else if (sameDayLive) {
     result = pnlAt(b, sameDayLive.close);
   }
+  const end = b.status === 'settled' && b.settledAt ? b.settledAt : null;
+  const sameDate = end != null && new Date(end).toDateString() === new Date(b.placedAt).toDateString();
+  const up = b.side === 'high';
   return (
     <tr>
-      <td>{fmtLocalDateTime(b.placedAt)}</td>
-      <td><strong>{b.coin}</strong></td>
-      <td className="mono">{b.side === 'high' ? 'High +' : 'Low −'}{b.target}</td>
+      <td>
+        {onSelectCoin
+          ? <button type="button" className="coin-link" onClick={() => onSelectCoin(b.coin)} title={`Show ${b.coin}`}>{b.coin}</button>
+          : <strong>{b.coin}</strong>}
+      </td>
+      <td>
+        <span className={`pred-chip ${up ? 'up' : 'down'}`} title={`${up ? 'High' : 'Low'} ${up ? '+' : '−'}${b.target} (target ${fmtPrice(targetPrice(b))})`}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {up ? <path d="M12 19V5M5 12l7-7 7 7" /> : <path d="M12 5v14M19 12l-7 7-7-7" />}
+          </svg>
+          <span className="sr-only">{up ? 'High' : 'Low'} </span>
+          <span className="mono">{up ? '+' : '−'}{b.target}</span>
+        </span>
+      </td>
       <td className="mono">{fmtQty(b.qty, b.coin)}</td>
-      <td className="mono">{fmtPrice(b.entry)} → {fmtPrice(targetPrice(b))}</td>
-      <td>{b.status === 'settled' && b.settledAt ? fmtLocalDateTime(b.settledAt) : <span className="muted">—</span>}</td>
+      <td className="time-cell">
+        {fmtLocalDateTime(b.placedAt)} → {end != null ? (sameDate ? fmtLocalTime(end) : fmtLocalDateTime(end)) : <span className="muted">now</span>}
+        <span className="muted small"> · {fmtDuration((end ?? Date.now()) - b.placedAt)}</span>
+      </td>
+      <td className="mono">{fmtPrice(b.entry)} → {b.exitPrice != null && b.status === 'settled' ? fmtPrice(b.exitPrice) : <span className="muted">—</span>}</td>
       <td><StatusBadge b={b} />{detail && <span className="muted small"> {detail}</span>}</td>
       <td className="num mono" style={{ color: result != null ? tone(result) : undefined }}>
         {result == null ? <span className="muted">—</span> : <>{b.status === 'open' && <span className="muted small">now </span>}{fmtMoneyDiff(result, 100)}</>}

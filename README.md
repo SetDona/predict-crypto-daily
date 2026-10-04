@@ -67,8 +67,9 @@ at that moment.
   settles at the live price (coin on screen) or Binance's latest one-minute close (other coins).
 - Status: **Betting** while open; once settled **Win** or **Lose** by the money result (a close above the entry on a
   High is a win even without reaching the target).
-- One High and one Low per coin per UTC day: a side you've used is locked (also across browser tabs, which stay in
-  sync). Placing is disabled unless the live price is fresh.
+- One **open** High and one open Low per coin at a time: while a bet is running that side is locked ("High · open",
+  also across browser tabs, which stay in sync). Once it ends (target hit, day close, or closed by you) you can place
+  a new one the same day; every bet keeps its own result. Placing is disabled unless the live price is fresh.
 - *Your predictions*, under the form, lists every open prediction (all coins, with progress toward the target and
   the live result for the coin on screen) plus today's settled ones; *Full history* opens the wallet drawer.
 - Live results for every coin you have an open prediction on: besides the coin on screen, one combined stream

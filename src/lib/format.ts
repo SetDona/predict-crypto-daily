@@ -57,6 +57,12 @@ export function formatMoney(v: number): string {
   return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + '$' + abs;
 }
 
+/** A balance: $1,000.00, −$25.40 */
+export function fmtBalance(v: number): string {
+  const abs = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (v < 0 ? '\u2212' : '') + '$' + abs;
+}
+
 /** A stake amount: $2,015 / $12.50 */
 export function fmtUsd(v: number): string {
   return '$' + v.toLocaleString('en-US', { maximumFractionDigits: 2 });

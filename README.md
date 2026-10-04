@@ -16,6 +16,29 @@ In development, requests to `/binance/...` are proxied to `https://data-api.bina
 (see `vite.config.ts`), so you don't run into CORS problems. For a production build, set
 `VITE_BINANCE_BASE=https://data-api.binance.vision` (see `.env.example`) or put your own proxy in front.
 
+## Binance Spot Testnet (optional, read-only)
+
+The **Testnet** button in the header shows your [Spot Testnet](https://testnet.binance.vision) demo account:
+balances (valued in USDT at testnet prices), fees, whether trading is allowed, and recent orders for the pair on
+screen. It is read-only: only GET requests are exposed, so it can't place or cancel orders.
+
+1. Log in to testnet.binance.vision and generate an HMAC API key.
+2. Put it in `.env.local` (gitignored). No `VITE_` prefix, so it never reaches the browser:
+
+   ```bash
+   BINANCE_TESTNET_KEY=...
+   BINANCE_TESTNET_SECRET=...
+   ```
+
+3. Restart `npm run dev`.
+
+The browser calls `/testnet/status`, `/testnet/account` and `/testnet/orders?symbol=ETHUSDT` on the dev server;
+`server/testnet.ts` signs the request (HMAC-SHA256) and forwards it to the testnet. It works **only with
+`npm run dev`**; a production build has no server, so the panel says so.
+
+Keep in mind: the testnet is a separate market, so its prices don't match the real ones (or the chart and
+the wallet); test funds have no value; and the testnet is reset about once a month, which can delete your key.
+
 ## How it works
 
 | Area | File |
@@ -25,6 +48,8 @@ In development, requests to `/binance/...` are proxied to `https://data-api.bina
 | Forecast and backtest | `src/lib/forecast.ts` |
 | Chart (Candles / Line / Area, labels, volume) | `src/components/PriceChart.tsx` |
 | Tomorrow's estimate line | `src/components/EstimateLine.tsx` |
+| Testnet signing proxy (dev server only) | `server/testnet.ts` |
+| Testnet panel | `src/components/Testnet.tsx`, `src/hooks/useTestnet.ts`, `src/api/testnet.ts` |
 
 **One request per coin and month** for the chart and tiles: the month, about 62 days before it, and the day
 after it. Past months are cached for the session; the current month is
@@ -65,8 +90,15 @@ at that moment.
 - **Close early:** each open prediction has a *Close* button (with a confirm showing the price and result). It first
   checks the minutes since the last check, so a target that was already reached still wins at the target; otherwise it
   settles at the live price (coin on screen) or Binance's latest one-minute close (other coins).
-- Status: **Betting** while open; once settled **Win** or **Lose** by the money result (a close above the entry on a
-  High is a win even without reaching the target).
+- **Futures costs** (on by default; *Futures costs* in the wallet drawer): a High is a long and a Low a short, as on
+  Binance USDⓈ-M Futures. Fees are charged on `price × amount`: taker (0.05%) to open, maker (0.02%) when the target
+  fills (a limit take-profit), taker when it ends at the day close or you close it. Funding is charged at 00:00,
+  08:00 and 16:00 UTC while a bet is open, on `entry × amount` at a fixed rate (default 0.01% per 8 h): longs pay,
+  shorts receive. The real funding rate changes every period and isn't available here (fapi.binance.com), so it's an
+  estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
+  Settings are in `localStorage` (`pcd.costs.v1`). Bets placed before this feature have no costs.
+- Status: **Betting** while open; once settled **Win** or **Lose** by the money result after costs (a close above the
+  entry on a High is a win even without reaching the target, as long as it covers the fees).
 - One **open** High and one open Low per coin at a time: while a bet is running that side is locked ("High · open",
   also across browser tabs, which stay in sync). Once it ends (target hit, day close, or closed by you) you can place
   a new one the same day; every bet keeps its own result. Placing is disabled unless the live price is fresh.
@@ -78,8 +110,22 @@ at that moment.
 - Settlement: live ticks for those coins, plus one-minute candles from Binance for every open bet (checked on
   start, every minute and when the tab becomes visible), so bets on other coins or left open overnight still settle.
   The minute the bet was placed in is skipped, because it contains prices from before the bet.
-- The wallet (header) starts at $0 and is the sum of settled results; it can go negative. Its drawer lists open bets
-  and history, filters by coin, and has Export / Import (JSON backup) and Reset. Data lives in `localStorage`
+- The wallet (header) is a starting balance (default **$1,000**) plus every settled result after costs. *Reset wallet*
+  deletes all predictions and starts again from an amount you pick (`localStorage` key `pcd.wallet.v1`). The drawer
+  lists open bets and history, filters by coin, shows available balance and margin in use, and has Export / Import
+  (JSON backup) and Reset.
+- **Leverage (isolated margin).** Pick 1×–125× next to the amount (remembered in `pcd.leverage.v1`, default 10×).
+  Margin = `entry × amount ÷ leverage`; margin + the opening fee must fit in the available balance (balance − margin
+  and opening fees of open bets), otherwise *Place* is disabled and the form shows the largest amount that fits.
+  Leverage doesn't change the result of a price move (the amount is in coins); it changes how much balance is locked
+  and the **liquidation price**: Binance's isolated formula `long = entry × (1 − 1/L) ÷ (1 − MMR)`,
+  `short = entry × (1 + 1/L) ÷ (1 + MMR)` with MMR 0.5%. Reaching it ends the bet as *liquidated* and the whole margin
+  plus the opening fee is lost. Simplifications: one MMR for every coin and size, last price instead of mark price,
+  and a one-minute candle that touches both the target and the liquidation price counts as liquidated.
+- The predictions table has **Fee open** (taker on entry × amount), **Fee close** (shown once the bet closes: maker on a
+  target fill, taker at the day close or when you close it, none when liquidated; while open it shows "—" and the
+  hover says what it would be). Hover a fee for the calculation (price × amount × rate) and the total and a **Funding** column (received + or paid − so far; hover an open bet for
+  the next funding time and amount). Data lives in `localStorage`
   (`pcd.bets.v1`), so clearing site data erases it: export a backup.
 
 **Coin picker.** It lists popular coins, and you can type any symbol (`wif`, `WIFUSDT` and `wif/usdt` all work);

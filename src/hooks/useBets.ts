@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchKlines } from '../api/binance';
 import { QUOTE, type Candle, type CoinId } from '../lib/types';
-import { applyMinutes, applyTick, BETS_KEY, closeBet, createBet, loadBets, parseBets, saveBets, type Bet, type NewBetInput } from '../lib/bets';
+import {
+  applyMinutes, applyTick, BETS_KEY, closeBet, COSTS_KEY, createBet, loadBets, loadCostSettings, parseBets, parseCostSettings,
+  loadLeverage, loadWalletStart, parseWalletStart, saveBets, saveCostSettings, saveLeverage, saveWalletStart, summarize, WALLET_KEY,
+  type Bet, type CostSettings, type NewBetInput, type WalletStart,
+} from '../lib/bets';
 
 const CHECK_EVERY_MS = 60_000;
 const MIN = 60_000;
@@ -16,6 +20,26 @@ export function useBets() {
   const [saveFailed, setSaveFailed] = useState(false);
   const betsRef = useRef(bets);
   betsRef.current = bets;
+  // Futures-style fees and funding for NEW bets; each bet keeps the rates it was placed with.
+  const [costs, setCostsState] = useState<CostSettings>(() => loadCostSettings());
+  const costsRef = useRef(costs);
+  costsRef.current = costs;
+  const setCosts = useCallback((c: CostSettings) => {
+    setCostsState(c);
+    saveCostSettings(c);
+  }, []);
+  // Starting balance (default $1,000); the balance is this plus every settled result.
+  const [start, setStart] = useState<WalletStart>(() => loadWalletStart());
+  const startRef = useRef(start);
+  startRef.current = start;
+  // Leverage for new bets (isolated margin), remembered in this browser.
+  const [leverage, setLeverageState] = useState(() => loadLeverage());
+  const leverageRef = useRef(leverage);
+  leverageRef.current = leverage;
+  const setLeverage = useCallback((n: number) => {
+    setLeverageState(n);
+    saveLeverage(n);
+  }, []);
 
   useEffect(() => {
     setSaveFailed(!saveBets(bets));
@@ -25,6 +49,8 @@ export function useBets() {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === BETS_KEY) setBets(parseBets(e.newValue));
+      if (e.key === COSTS_KEY) setCostsState(parseCostSettings(e.newValue));
+      if (e.key === WALLET_KEY) setStart(parseWalletStart(e.newValue));
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
@@ -88,10 +114,13 @@ export function useBets() {
     };
   }, []);
 
-  const place = useCallback((input: Omit<NewBetInput, 'now'>): string | null => {
+  const place = useCallback((input: Omit<NewBetInput, 'now' | 'rates' | 'leverage' | 'available'>): string | null => {
     // Check against what's saved too (another tab may have just placed the same side).
     const byId = new Map([...loadBets(), ...betsRef.current].map((b) => [b.id, b]));
-    const res = createBet(input, [...byId.values()]);
+    const c = costsRef.current;
+    const all = [...byId.values()];
+    const available = summarize(all, startRef.current.start).available;
+    const res = createBet({ ...input, rates: c.on ? c.rates : undefined, leverage: leverageRef.current, available }, all);
     if ('error' in res) return res.error;
     setBets((prev) => [...prev, res]);
     return null;
@@ -111,7 +140,13 @@ export function useBets() {
     return incoming.length;
   }, []);
 
-  const reset = useCallback(() => setBets([]), []);
+  /** Delete every prediction and start again from `amount`. */
+  const reset = useCallback((amount: number) => {
+    const w = { start: amount, since: Date.now() };
+    setBets([]);
+    setStart(w);
+    saveWalletStart(w);
+  }, []);
 
   /**
    * Close an open bet now. First catch up on the minutes since the last check (a target already reached still wins
@@ -143,5 +178,5 @@ export function useBets() {
     }
   }, []);
 
-  return { bets, place, closeNow, applyTicks, exportJson, importJson, reset, saveFailed };
+  return { bets, place, closeNow, applyTicks, exportJson, importJson, reset, saveFailed, costs, setCosts, start: start.start, startedAt: start.since, leverage, setLeverage };
 }

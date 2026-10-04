@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Bet } from '../lib/bets';
-import { pnlAt } from '../lib/bets';
+import { costsAt } from '../lib/bets';
 import { fmtMoneyDiff, fmtPrice } from '../lib/format';
 import { GREEN, RED } from '../lib/colors';
 
@@ -25,7 +25,8 @@ export function CloseBetButton({ b, livePrice, onClose }: {
       </button>
     );
   }
-  const now = livePrice != null ? pnlAt(b, livePrice) : null;
+  // Net of fees and funding so far: what would land in the wallet.
+  const now = livePrice != null ? costsAt(b, livePrice, Date.now()).net : null;
   const confirm = async () => {
     setStep('busy');
     const err = await onClose(b.id, livePrice);

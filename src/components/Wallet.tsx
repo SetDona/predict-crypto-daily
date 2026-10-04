@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { pnlAt, summarize, targetPrice, type Bet, type LivePrice } from '../lib/bets';
-import { fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty, fmtUsd, formatMoney } from '../lib/format';
+import { costsAt, DEFAULT_START, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice } from '../lib/bets';
+import { fmtBalance, fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty, fmtUsd, formatMoney } from '../lib/format';
 import { formatDayUTC } from '../lib/dates';
 import { GREEN, RED } from '../lib/colors';
 import { StatusBadge } from './StatusBadge';
 import { CloseBetButton } from './CloseBetButton';
+import { CostLine, pctRate } from './PredictBar';
 
 const tone = (v: number) => (v > 0 ? GREEN : v < 0 ? RED : undefined);
 
-/** Header button: the wallet balance (sum of settled predictions) and how many are still open. */
-export function WalletButton({ bets, onOpen }: { bets: Bet[]; onOpen: () => void }) {
-  const s = summarize(bets);
+/** Header button: the wallet balance (starting balance + settled results) and how many are still open. */
+export function WalletButton({ bets, start, onOpen }: { bets: Bet[]; start: number; onOpen: () => void }) {
+  const s = summarize(bets, start);
   return (
-    <button type="button" className="wallet-btn" onClick={onOpen} aria-haspopup="dialog">
+    <button type="button" className="wallet-btn" onClick={onOpen} aria-haspopup="dialog"
+      title={`Started at ${fmtBalance(start)} · result ${formatMoney(s.pnl)}`}>
       <span className="wallet-label">Wallet</span>
-      <span className="mono wallet-balance" style={{ color: tone(s.balance) }}>{formatMoney(s.balance)}</span>
+      <span className="mono wallet-balance" style={{ color: tone(s.pnl) }}>{fmtBalance(s.balance)}</span>
       {s.open > 0 && <span className="wallet-open">{s.open} open</span>}
     </button>
   );
@@ -28,20 +30,31 @@ export function WalletDrawer(props: {
   liveByCoin: Record<string, LivePrice>;
   exportJson: () => string;
   importJson: (text: string) => number;
-  reset: () => void;
+  reset: (amount: number) => void;
+  /** Starting balance and when the wallet was last reset. */
+  start: number;
+  startedAt: number | null;
   saveFailed: boolean;
   closeBet: (id: string, livePrice: number | null) => Promise<string | null>;
+  costs: CostSettings;
+  setCosts: (c: CostSettings) => void;
 }) {
-  const { bets, onClose, liveByCoin, exportJson, importJson, reset, saveFailed, closeBet } = props;
+  const { bets, onClose, liveByCoin, exportJson, importJson, reset, saveFailed, closeBet, costs, setCosts, start, startedAt } = props;
+  const [resetAmount, setResetAmount] = useState(String(DEFAULT_START));
+  const resetN = Number(resetAmount);
+  const resetOk = resetAmount.trim() !== '' && isValidStart(resetN);
   const closeRef = useRef<HTMLButtonElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [coinFilter, setCoinFilter] = useState<string>('all');
   const [confirmReset, setConfirmReset] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
+  // The parent passes a new onClose on every render (live ticks), so read it from a ref: focus and listeners are set once.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onCloseRef.current();
     document.addEventListener('keydown', onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -49,10 +62,11 @@ export function WalletDrawer(props: {
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [onClose]);
+  }, []);
 
   const coins = useMemo(() => [...new Set(bets.map((b) => b.coin))].sort(), [bets]);
   const shown = coinFilter === 'all' ? bets : bets.filter((b) => b.coin === coinFilter);
+  const total = summarize(bets, start);
   const s = summarize(shown);
   const open = shown.filter((b) => b.status === 'open').sort((a, b) => b.placedAt - a.placedAt);
   const settled = shown.filter((b) => b.status === 'settled').sort((a, b) => (b.settledAt ?? 0) - (a.settledAt ?? 0));
@@ -88,11 +102,23 @@ export function WalletDrawer(props: {
           </button>
         </div>
 
-        <div className="drawer-balance mono" style={{ color: tone(s.balance) }}>{formatMoney(s.balance)}</div>
-        <div className="drawer-stats muted small">
-          {s.settled} settled · {s.settled ? Math.round((s.wins / s.settled) * 100) : 0}% won · {s.open} open
-          {coinFilter !== 'all' && ` · ${coinFilter} only`}
+        <div className="drawer-balance mono">{fmtBalance(total.balance)}</div>
+        <div className="drawer-stats small">
+          <span className="mono" style={{ color: tone(total.pnl) }}>{formatMoney(total.pnl)}</span>
+          <span className="muted"> since {startedAt ? `reset on ${fmtLocalDateTime(startedAt)}` : 'start'} · started with {fmtBalance(start)}</span>
         </div>
+        <div className="drawer-stats muted small">
+          Available <span className="mono">{fmtBalance(total.available)}</span> · in margin <span className="mono">{fmtBalance(total.inUse)}</span>
+        </div>
+        <div className="drawer-stats muted small">
+          {coinFilter !== 'all' && <>{coinFilter}: <span className="mono" style={{ color: tone(s.pnl) }}>{formatMoney(s.pnl)}</span> · </>}
+          {s.settled} settled · {s.settled ? Math.round((s.wins / s.settled) * 100) : 0}% won · {s.open} open
+        </div>
+        {(s.fees !== 0 || s.funding !== 0) && (
+          <div className="drawer-stats muted small">
+            Included{coinFilter !== 'all' ? ` (${coinFilter})` : ''}: fees <span className="mono">{formatMoney(-s.fees)}</span> · funding <span className="mono">{formatMoney(s.funding)}</span>
+          </div>
+        )}
         {saveFailed && <div className="warn-text small">This browser isn’t saving data (private mode or storage full). Export a backup.</div>}
 
         {coins.length > 1 && (
@@ -111,18 +137,20 @@ export function WalletDrawer(props: {
             {open.map((b) => {
               const lp = liveByCoin[b.coin];
               const sameDay = lp && lp.candle.openTime === b.dayOpen ? lp : null;
-              const now = sameDay ? pnlAt(b, sameDay.candle.close) : null;
+              const c = sameDay ? costsAt(b, sameDay.candle.close, Date.now()) : null;
+              const now = c?.net ?? null;
               return (
                 <li key={b.id} className="bet-row">
                   <div className="bet-main">
                     <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'High +' : 'Low −'}{b.target}</span>
-                    <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)})</span> <StatusBadge b={b} />
+                    <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)}){b.leverage ? ` · ${b.leverage}×` : ''}</span> <StatusBadge b={b} />
                   </div>
                   <div className="bet-sub muted mono">
-                    entry {fmtPrice(b.entry)} → target {fmtPrice(targetPrice(b))} · placed {fmtLocalDateTime(b.placedAt)} · settles {fmtLocalDateTime(b.dayClose + 1)}
+                    {b.leverage ? `margin ${fmtBalance(b.margin ?? 0)} · liq ${b.liqPrice ? fmtPrice(b.liqPrice) : 'none'} · ` : ''}entry {fmtPrice(b.entry)} → target {fmtPrice(targetPrice(b))} · placed {fmtLocalDateTime(b.placedAt)} · settles {fmtLocalDateTime(b.dayClose + 1)}
                   </div>
                   <div className="bet-pnl mono">
                     {now != null ? <>now <span style={{ color: tone(now) }}>{fmtMoneyDiff(now, 100)}</span></> : <span className="muted">checking…</span>}
+                    {c && b.rates && <CostLine fees={c.fees} funding={c.funding} />}
                   </div>
                   <div className="bet-actions">
                     <CloseBetButton b={b} livePrice={sameDay?.fresh ? sameDay.candle.close : null} onClose={closeBet} />
@@ -147,14 +175,19 @@ export function WalletDrawer(props: {
                   </div>
                   <div className="bet-sub muted mono">
                     {fmtPrice(b.entry)} → {fmtPrice(b.exitPrice ?? b.entry)} · placed {fmtLocalDateTime(b.placedAt)} · closed{' '}
-                    {fmtLocalDateTime(b.settledAt ?? 0)} ({b.reason === 'target' ? 'target hit' : b.reason === 'manual' ? 'closed by you' : 'day close'})
+                    {fmtLocalDateTime(b.settledAt ?? 0)} ({b.reason === 'target' ? 'target hit' : b.reason === 'manual' ? 'closed by you' : b.reason === 'liquidated' ? 'liquidated' : 'day close'})
                   </div>
-                  <div className="bet-pnl mono" style={{ color: tone(b.pnl ?? 0) }}>{fmtMoneyDiff(b.pnl ?? 0, 100)}</div>
+                  <div className="bet-pnl mono">
+                    <span style={{ color: tone(b.pnl ?? 0) }}>{fmtMoneyDiff(b.pnl ?? 0, 100)}</span>
+                    {b.rates && <CostLine fees={b.fees ?? 0} funding={b.funding ?? 0} />}
+                  </div>
                 </li>
               );
             })}
           </ul>
         )}
+
+        <CostSettingsForm costs={costs} setCosts={setCosts} />
 
         <div className="drawer-foot">
           <button type="button" className="ghost-btn" onClick={download} disabled={!bets.length}>Export backup</button>
@@ -162,16 +195,81 @@ export function WalletDrawer(props: {
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={onFile} />
           {confirmReset ? (
             <span className="reset-confirm small">
-              Delete all predictions?{' '}
-              <button type="button" className="ghost-btn danger" onClick={() => { reset(); setConfirmReset(false); setNote('Wallet reset to $0.'); }}>Yes, reset</button>
+              <label className="reset-amount">
+                Delete all predictions and start with $
+                <input className="predict-input mono" type="number" inputMode="decimal" min={0} step="any" value={resetAmount}
+                  aria-label="New starting balance in dollars" aria-invalid={!resetOk} onChange={(e) => setResetAmount(e.target.value)} />
+              </label>
+              <button type="button" className="ghost-btn danger" disabled={!resetOk}
+                onClick={() => { reset(resetN); setConfirmReset(false); setNote(`Wallet reset to ${fmtBalance(resetN)}.`); }}>Yes, reset</button>
               <button type="button" className="ghost-btn" onClick={() => setConfirmReset(false)}>Cancel</button>
             </span>
           ) : (
-            <button type="button" className="ghost-btn danger" onClick={() => setConfirmReset(true)} disabled={!bets.length}>Reset wallet</button>
+            <button type="button" className="ghost-btn danger" onClick={() => { setResetAmount(String(DEFAULT_START)); setConfirmReset(true); }}>Reset wallet</button>
           )}
         </div>
         {note && <p className="muted small" role="status">{note}</p>}
       </aside>
     </div>
+  );
+}
+
+const FIELDS: { key: keyof CostRates; label: string; min: number }[] = [
+  { key: 'taker', label: 'Taker fee %', min: 0 },
+  { key: 'maker', label: 'Maker fee %', min: 0 },
+  { key: 'funding', label: 'Funding % / 8 h', min: -1 },
+];
+const toPct = (v: number) => String(+(v * 100).toFixed(4));
+
+/** Fees and funding for new predictions (each prediction keeps the rates it was placed with). */
+function CostSettingsForm({ costs, setCosts }: { costs: CostSettings; setCosts: (c: CostSettings) => void }) {
+  const [text, setText] = useState(() => ({ taker: toPct(costs.rates.taker), maker: toPct(costs.rates.maker), funding: toPct(costs.rates.funding) }));
+  // Another tab (or Reset) changed the saved rates: show them.
+  useEffect(() => {
+    setText({ taker: toPct(costs.rates.taker), maker: toPct(costs.rates.maker), funding: toPct(costs.rates.funding) });
+  }, [costs.rates.taker, costs.rates.maker, costs.rates.funding]);
+
+  const change = (key: keyof CostRates, value: string, min: number) => {
+    setText((t) => ({ ...t, [key]: value }));
+    const n = Number(value);
+    if (value.trim() !== '' && Number.isFinite(n) && n >= min && n <= 1) setCosts({ ...costs, rates: { ...costs.rates, [key]: n / 100 } });
+  };
+  const isDefault = (Object.keys(FUTURES_RATES) as (keyof CostRates)[]).every((k) => costs.rates[k] === FUTURES_RATES[k]);
+
+  return (
+    <section className="cost-settings" aria-labelledby="cost-settings-title">
+      <h3 id="cost-settings-title" className="drawer-section">Futures costs</h3>
+      <label className="cost-toggle small">
+        <input type="checkbox" checked={costs.on} onChange={(e) => setCosts({ ...costs, on: e.target.checked })} />
+        Charge fees and funding on new predictions
+      </label>
+      <div className="cost-fields">
+        {FIELDS.map((f) => {
+          const n = Number(text[f.key]);
+          const bad = text[f.key].trim() === '' || !Number.isFinite(n) || n < f.min || n > 1;
+          return (
+            <label key={f.key} className="predict-field">
+              <span className="muted small">{f.label}</span>
+              <input className="predict-input mono" type="number" inputMode="decimal" step="any" min={f.min} max={1}
+                value={text[f.key]} disabled={!costs.on} aria-invalid={bad}
+                onChange={(e) => change(f.key, e.target.value, f.min)} />
+            </label>
+          );
+        })}
+      </div>
+      <p className="muted small cost-help">
+        High = long, Low = short. Taker to open and to close at the day end or early; maker when the target fills (a limit
+        take-profit). Funding at 00:00, 08:00 and 16:00 UTC on entry × amount: longs pay, shorts receive when it’s positive.
+        The real funding rate changes every 8 h; this uses a fixed one. Changes apply to new predictions only.
+        {!isDefault && (
+          <>
+            {' '}
+            <button type="button" className="link-btn" onClick={() => setCosts({ ...costs, rates: FUTURES_RATES })}>
+              Reset to Binance futures ({pctRate(FUTURES_RATES.taker)} / {pctRate(FUTURES_RATES.maker)} / {pctRate(FUTURES_RATES.funding)})
+            </button>
+          </>
+        )}
+      </p>
+    </section>
   );
 }

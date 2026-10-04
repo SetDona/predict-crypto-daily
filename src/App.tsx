@@ -5,9 +5,10 @@ import { EstimateLine } from './components/EstimateLine';
 import { PriceChart } from './components/PriceChart';
 import { PredictBar } from './components/PredictBar';
 import { WalletButton, WalletDrawer } from './components/Wallet';
+import { TestnetButton, TestnetDrawer } from './components/Testnet';
 import { useBets } from './hooks/useBets';
 import { useLiveBetPrices } from './hooks/useLiveBetPrices';
-import type { LivePrice } from './lib/bets';
+import { summarize, type LivePrice } from './lib/bets';
 import { ChartSkeleton, SummarySkeleton } from './components/Skeletons';
 import { useMonthData, type MonthState } from './hooks/useMonthData';
 import { useLiveKline } from './hooks/useLiveKline';
@@ -49,6 +50,7 @@ export default function App() {
 
   const wallet = useBets();
   const [walletOpen, setWalletOpen] = useState(false);
+  const [testnetOpen, setTestnetOpen] = useState(false);
 
   // Live prices for every coin with an open prediction, so results and Close work whichever coin is on screen.
   const betCoins = useMemo(
@@ -126,7 +128,10 @@ export default function App() {
               <div className="muted small">Binance · daily candles (1D)</div>
             </div>
           </div>
-          <WalletButton bets={wallet.bets} onOpen={() => setWalletOpen(true)} />
+          <div className="header-actions">
+            <TestnetButton onOpen={() => setTestnetOpen(true)} />
+            <WalletButton bets={wallet.bets} start={wallet.start} onOpen={() => setWalletOpen(true)} />
+          </div>
         </header>
 
         <Controls value={ctl} onChange={update} recentCoins={recentCoins} onClearRecent={clearRecent} />
@@ -144,6 +149,10 @@ export default function App() {
           onCloseBet={wallet.closeNow}
           onSelectCoin={(c) => update({ coin: c })}
           liveByCoin={liveByCoin}
+          costs={wallet.costs}
+          leverage={wallet.leverage}
+          onLeverage={wallet.setLeverage}
+          available={summarize(wallet.bets, wallet.start).available}
         />
 
         {state.status === 'loading' && <ChartSkeleton label={`Loading ${symbol} for ${monthLabel}`} />}
@@ -187,10 +196,16 @@ export default function App() {
             exportJson={wallet.exportJson}
             importJson={wallet.importJson}
             reset={wallet.reset}
+            start={wallet.start}
+            startedAt={wallet.startedAt}
             saveFailed={wallet.saveFailed}
             closeBet={wallet.closeNow}
+            costs={wallet.costs}
+            setCosts={wallet.setCosts}
           />
         )}
+
+        {testnetOpen && <TestnetDrawer symbol={symbol} onClose={() => setTestnetOpen(false)} />}
 
         <footer className="footer muted small">
           <span>Data: Binance public market data. Days are UTC (a day opens 07:00 Phnom Penh); times in your zone ({localZoneLabel()}). Virtual money; not trading advice.</span>

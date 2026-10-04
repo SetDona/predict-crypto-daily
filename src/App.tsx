@@ -18,7 +18,7 @@ import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCo
 export default function App() {
   const t = todayUTC();
   const [ctl, setCtl] = useState<ControlsValue>({
-    coin: 'ETH', year: t.year, month: t.month, mode: 'line', showVol: true,
+    coin: 'ETH', year: t.year, month: t.month, mode: 'candle', showVol: true,
   });
   const [sel, setSel] = useState<number | null>(null);
   const symbol = `${ctl.coin}${QUOTE}`;

@@ -1,4 +1,4 @@
-import type { CoinId, GraphMode, LabelMode } from '../lib/types';
+import type { CoinId, GraphMode } from '../lib/types';
 import { MONTH_NAMES, isFutureMonth, todayUTC } from '../lib/dates';
 import { Segmented } from './Segmented';
 import { CoinPicker } from './CoinPicker';
@@ -10,7 +10,6 @@ export interface ControlsValue {
   year: number;
   month: number;
   mode: GraphMode;
-  labels: LabelMode;
   showVol: boolean;
 }
 
@@ -61,12 +60,6 @@ export function Controls({ value, onChange, recentCoins, onClearRecent }: {
         options={[{ id: 'candle', label: 'Candles' }, { id: 'line', label: 'Line' }, { id: 'area', label: 'Area' }]}
       />
 
-      <Segmented<LabelMode>
-        label="High / Low labels"
-        value={value.labels}
-        onChange={(labels) => onChange({ labels })}
-        options={[{ id: 'all', label: 'All days' }, { id: 'moves', label: 'Biggest moves' }, { id: 'hover', label: 'Hover only' }]}
-      />
 
       <label className="check" htmlFor="vol-toggle">
         <input id="vol-toggle" type="checkbox" checked={value.showVol} onChange={(e) => onChange({ showVol: e.target.checked })} />

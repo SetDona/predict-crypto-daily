@@ -181,7 +181,8 @@ button, select, input { font: inherit; }
 .chart-svg .day-label { font-family: var(--mono); font-size: 11px; }
 .chart-svg .pill { font-family: var(--mono); font-size: 12px; }
 .hit-layer { position: absolute; left: 0; display: flex; z-index: 2; }
-.slot { flex: 1 1 0; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; cursor: crosshair; }
+.slot { flex: 1 1 0; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.slot:hover:not([aria-pressed='true']) { background: rgba(139, 148, 158, 0.07); }
 .slot:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .slot.empty { cursor: default; }
 

@@ -154,7 +154,7 @@ function Reliability({ f }: { f: Forecast | null }) {
         applied to the next open. Target: about 80% of days inside stretch. Shows how far the price may move, not which way.
         Not financial advice.
       </p>
-      <p className="muted small">Hover a day on the chart to see the forecast for the day after it, next to what actually happened.</p>
+      <p className="muted small">Click a day on the chart to see the forecast for the day after it, next to what actually happened.</p>
     </div>
   );
 }

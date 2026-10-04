@@ -29,4 +29,3 @@ export const PRESET_COINS: CoinId[] = [
 export const QUOTE = 'USDT';
 
 export type GraphMode = 'candle' | 'line' | 'area';
-export type LabelMode = 'all' | 'moves' | 'hover';

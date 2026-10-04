@@ -45,8 +45,9 @@ reconnect it refetches in the background to fill any gap. At midnight UTC the cl
 the new day is appended. The header badge always shows the real state (Live / Connecting / Reconnecting / Offline /
 Paused); past months show "not live" because they're final.
 
-**Summary tiles follow the active day.** Open, High, Low, Volume and the big price show the day selected on the
-chart: today by default in the current month, day 1 when you open another month. Switching coin keeps the day.
+**Summary tiles follow the active day.** Open, High, Low, Volume and the big price show the active day:
+today by default in the current month, day 1 when you open another month. Click a day on the chart (or Tab to it
+and press Enter) to make it active; hovering only highlights. Switching coin keeps the day.
 High/Low are measured from that day's open (`high − open`, `low − open`).
 
 **High / Low times.** Daily candles don't record *when* the high or low happened, so the app drills down on the

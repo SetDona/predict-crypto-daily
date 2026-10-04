@@ -50,3 +50,19 @@ export function localZoneLabel(at: number = Date.now()): string {
   const part = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(at).find((p) => p.type === 'timeZoneName');
   return part?.value ?? 'local time';
 }
+
+/** Wallet balance: $0.00, +$125.40, −$30.00 */
+export function formatMoney(v: number): string {
+  const abs = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + '$' + abs;
+}
+
+/** A stake amount: $2,015 / $12.50 */
+export function fmtUsd(v: number): string {
+  return '$' + v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+/** A coin amount: "1 ETH", "0.25 BTC", "1,000,000 PEPE" */
+export function fmtQty(qty: number, coin: string): string {
+  return `${qty.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${coin}`;
+}

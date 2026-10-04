@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Controls, type ControlsValue } from './components/Controls';
 import { Summary } from './components/Summary';
-import { ForecastPanel } from './components/ForecastPanel';
+import { EstimateLine } from './components/EstimateLine';
 import { PriceChart } from './components/PriceChart';
-import { LiveBadge } from './components/LiveBadge';
-import { ChartSkeleton, ForecastSkeleton, SummarySkeleton } from './components/Skeletons';
+import { PredictBar } from './components/PredictBar';
+import { WalletButton, WalletDrawer } from './components/Wallet';
+import { useBets } from './hooks/useBets';
+import { useLiveBetPrices } from './hooks/useLiveBetPrices';
+import type { LivePrice } from './lib/bets';
+import { ChartSkeleton, SummarySkeleton } from './components/Skeletons';
 import { useMonthData, type MonthState } from './hooks/useMonthData';
 import { useLiveKline } from './hooks/useLiveKline';
 import { useRecentDays } from './hooks/useRecentDays';
@@ -12,7 +16,7 @@ import { mergeLive, mergeLiveCandles } from './lib/live';
 import { MONTH_NAMES, daysInMonth, isCurrentMonth, todayUTC } from './lib/dates';
 import { forecastTomorrow, type Forecast } from './lib/forecast';
 import { localZoneLabel } from './lib/format';
-import { QUOTE, type CoinId } from './lib/types';
+import { QUOTE, type Candle, type CoinId } from './lib/types';
 import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCoins';
 
 export default function App() {
@@ -29,13 +33,43 @@ export default function App() {
 
   // Live stream for today's candle. It feeds the forecast (tomorrow's estimated open) whatever month is on screen,
   // and the chart/tiles only when the current month is shown (past months are final).
-  const [livePaused, setLivePaused] = useState(false);
   const onReconnected = () => {
     refreshRecent();
     if (currentMonth) refreshMonth();
   };
-  const live = useLiveKline(symbol, !livePaused && recent.status === 'ready', onReconnected);
+  const live = useLiveKline(symbol, recent.status === 'ready', onReconnected);
   const liveCandle = live.symbol === symbol ? live.candle : null;
+  // Bets take their entry from the live price, so it must be current (not a stale tick from a dead connection).
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setClock(Date.now()), 5000);
+    return () => clearInterval(id);
+  }, []);
+  const liveFresh = live.status === 'live' && !!liveCandle?.live && live.lastUpdate != null && Math.max(clock, live.lastUpdate) - live.lastUpdate < 15_000;
+
+  const wallet = useBets();
+  const [walletOpen, setWalletOpen] = useState(false);
+
+  // Live prices for every coin with an open prediction, so results and Close work whichever coin is on screen.
+  const betCoins = useMemo(
+    () => [...new Set(wallet.bets.filter((b) => b.status === 'open' && b.coin !== ctl.coin).map((b) => b.coin))],
+    [wallet.bets, ctl.coin],
+  );
+  const others = useLiveBetPrices(betCoins);
+  const liveByCoin = useMemo(() => {
+    const m: Record<string, LivePrice> = {};
+    for (const [coin, candle] of Object.entries(others.candles)) {
+      const at = others.updated[coin] ?? 0;
+      m[coin] = { candle, fresh: candle.live && Math.max(clock, at) - at < 15_000 };
+    }
+    if (liveCandle) m[ctl.coin] = { candle: liveCandle, fresh: liveFresh };
+    return m;
+  }, [others, liveCandle, liveFresh, ctl.coin, clock]);
+  useEffect(() => {
+    const ticks: Record<string, Candle> = { ...others.candles };
+    if (liveCandle) ticks[ctl.coin] = liveCandle;
+    wallet.applyTicks(ticks);
+  }, [others.candles, liveCandle, ctl.coin, wallet.applyTicks]);
   const state: MonthState = useMemo(() => {
     if (fetched.status !== 'ready' || !currentMonth) return fetched;
     const data = mergeLive(fetched.data, liveCandle, ctl.year, ctl.month);
@@ -77,6 +111,9 @@ export default function App() {
     if (!recentCandles.length) return { ok: false, after: null, reason: 'No recent candles for this coin.', daysUsed: 0 };
     return forecastTomorrow(recentCandles);
   }, [recent, recentCandles]);
+  const typicalMoves = forecast?.ok
+    ? { high: +(forecast.estOpen * forecast.bands.up50).toPrecision(2), low: +(forecast.estOpen * forecast.bands.down50).toPrecision(2) }
+    : null;
 
   return (
     <div className="page">
@@ -89,16 +126,24 @@ export default function App() {
               <div className="muted small">Binance · daily candles (1D)</div>
             </div>
           </div>
-          <div className="header-right">
-            <LiveBadge live={live} paused={livePaused} onToggle={() => setLivePaused((p) => !p)} waiting={recent.status === 'loading'} />
-            <div className="muted small">Days are UTC (a day opens 07:00 Phnom Penh) · times in your zone ({localZoneLabel()})</div>
-          </div>
+          <WalletButton bets={wallet.bets} onOpen={() => setWalletOpen(true)} />
         </header>
 
         <Controls value={ctl} onChange={update} recentCoins={recentCoins} onClearRecent={clearRecent} />
         {state.status === 'loading' ? <SummarySkeleton /> : <Summary coin={ctl.coin} day={candles[selIdx] ?? null} />}
 
-        {recent.status === 'loading' ? <ForecastSkeleton /> : <ForecastPanel forecast={forecast} />}
+        <EstimateLine forecast={forecast} />
+        <PredictBar
+          coin={ctl.coin}
+          live={liveCandle}
+          liveFresh={liveFresh}
+          bets={wallet.bets}
+          typical={typicalMoves}
+          onPlace={(side, target, qty) => (liveCandle ? wallet.place({ coin: ctl.coin, side, target, qty, live: liveCandle }) : 'Waiting for the live price…')}
+          onOpenHistory={() => setWalletOpen(true)}
+          onCloseBet={wallet.closeNow}
+          liveByCoin={liveByCoin}
+        />
 
         {state.status === 'loading' && <ChartSkeleton label={`Loading ${symbol} for ${monthLabel}`} />}
         {state.status === 'future' && <Placeholder>{monthLabel} hasn’t started yet.</Placeholder>}
@@ -133,8 +178,21 @@ export default function App() {
           />
         )}
 
+        {walletOpen && (
+          <WalletDrawer
+            bets={wallet.bets}
+            onClose={() => setWalletOpen(false)}
+            liveByCoin={liveByCoin}
+            exportJson={wallet.exportJson}
+            importJson={wallet.importJson}
+            reset={wallet.reset}
+            saveFailed={wallet.saveFailed}
+            closeBet={wallet.closeNow}
+          />
+        )}
+
         <footer className="footer muted small">
-          <span>Data: Binance public market data. Range estimates are statistics, not trading advice.</span>
+          <span>Data: Binance public market data. Days are UTC (a day opens 07:00 Phnom Penh); times in your zone ({localZoneLabel()}). Virtual money; not trading advice.</span>
           <span className="mono">GET /api/v3/klines?symbol={symbol}&amp;interval=1d</span>
         </footer>
       </div>

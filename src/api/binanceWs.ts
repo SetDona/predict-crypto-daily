@@ -8,6 +8,12 @@ export function klineStreamUrl(symbol: string, base: string = WS_BASE): string {
   return `${base}/${symbol.toLowerCase()}@kline_1d`;
 }
 
+/** One connection for several symbols: wss://…/stream?streams=btcusdt@kline_1d/solusdt@kline_1d */
+export function combinedKlineUrl(symbols: string[], base: string = WS_BASE): string {
+  const root = base.replace(/\/ws\/?$/, '');
+  return `${root}/stream?streams=${symbols.map((s) => `${s.toLowerCase()}@kline_1d`).join('/')}`;
+}
+
 /** Shape of a Binance kline stream event (only the fields we use). */
 export interface WsKlineEvent {
   e: 'kline';
@@ -35,7 +41,22 @@ export function parseWsKline(raw: string, symbol: string): Candle | null {
   } catch {
     return null;
   }
-  if (msg?.e !== 'kline' || !msg.k || msg.s !== symbol.toUpperCase() || msg.k.i !== '1d') return null;
+  return msg?.s === symbol.toUpperCase() ? candleFromEvent(msg) : null;
+}
+
+/** Parse a combined-stream message ({ stream, data }) into its symbol and Candle. */
+export function parseCombinedKline(raw: string): { symbol: string; candle: Candle } | null {
+  try {
+    const msg = JSON.parse(raw) as { data?: WsKlineEvent };
+    const candle = msg?.data ? candleFromEvent(msg.data) : null;
+    return candle && msg.data ? { symbol: msg.data.s, candle } : null;
+  } catch {
+    return null;
+  }
+}
+
+function candleFromEvent(msg: WsKlineEvent): Candle | null {
+  if (msg?.e !== 'kline' || !msg.k || msg.k.i !== '1d') return null;
   const k = msg.k;
   const d = new Date(k.t);
   const c: Candle = {

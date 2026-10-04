@@ -26,36 +26,6 @@ export function SummarySkeleton() {
   );
 }
 
-export function ForecastSkeleton() {
-  return (
-    <section className="card forecast skel-fade" aria-hidden="true">
-      <div className="forecast-main">
-        <div className="forecast-head">
-          <Bar w={170} h={11} />
-          <Bar w={260} h={20} />
-          <Bar w={320} h={12} />
-        </div>
-        <Bar w="100%" h={22} className="skel-range" />
-        <div className="skel-rows">
-          {Array.from({ length: 5 }, (_, i) => <Bar key={i} w="100%" h={14} />)}
-        </div>
-        <Bar w="100%" h={40} />
-      </div>
-      <div className="forecast-side">
-        <Bar w={150} h={11} />
-        {[0, 1].map((i) => (
-          <div key={i} className="skel-col">
-            <Bar w="80%" h={13} />
-            <div className="cells">{Array.from({ length: 30 }, (_, j) => <span key={j} className="skel cell" />)}</div>
-          </div>
-        ))}
-        <Bar w={220} h={26} />
-        <Bar w="100%" h={60} />
-      </div>
-    </section>
-  );
-}
-
 export function ChartSkeleton({ label }: { label: string }) {
   // Deterministic "candle" heights so the placeholder looks like a chart without suggesting real data.
   const bars = Array.from({ length: 30 }, (_, i) => 30 + ((i * 37) % 45));

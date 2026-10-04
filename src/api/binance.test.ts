@@ -50,3 +50,15 @@ describe('fetchMonthWithHistory', () => {
     await expect(res).rejects.toMatchObject({ kind: 'invalid-symbol' });
   });
 });
+
+describe('combined stream (live prices for other coins)', () => {
+  it('builds one URL for several coins and reads wrapped messages', async () => {
+    const { combinedKlineUrl, parseCombinedKline } = await import('./binanceWs');
+    expect(combinedKlineUrl(['BTCUSDT', 'SOLUSDT'], 'wss://data-stream.binance.vision/ws'))
+      .toBe('wss://data-stream.binance.vision/stream?streams=btcusdt@kline_1d/solusdt@kline_1d');
+    const t = Date.UTC(2026, 9, 4);
+    const raw = JSON.stringify({ stream: 'btcusdt@kline_1d', data: { e: 'kline', E: 1, s: 'BTCUSDT', k: { t, T: t + DAY - 1, s: 'BTCUSDT', i: '1d', o: '60000', c: '60150', h: '60200', l: '59900', v: '5', x: false } } });
+    expect(parseCombinedKline(raw)).toMatchObject({ symbol: 'BTCUSDT', candle: { close: 60150, live: true } });
+    expect(parseCombinedKline('junk')).toBeNull();
+  });
+});

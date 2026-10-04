@@ -1,0 +1,52 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { BinanceError, clearCache, fetchMonthWithHistory, parseKline, type RawKline } from './binance';
+
+const DAY = 86_400_000;
+
+/** Synthetic rows in Binance's exact wire format (strings for prices). Not real market data. */
+function row(openTime: number, o: number, h: number, l: number, c: number, v: number): RawKline {
+  return [openTime, String(o), String(h), String(l), String(c), String(v), openTime + DAY - 1, '0', 0, '0', '0', '0'];
+}
+
+function fakeFetch(rows: unknown, status = 200): typeof fetch {
+  return (async () => new Response(JSON.stringify(rows), { status })) as unknown as typeof fetch;
+}
+
+describe('parseKline', () => {
+  it('converts strings to numbers and reads the UTC date', () => {
+    const t = Date.UTC(2026, 8, 30);
+    const c = parseKline(row(t, 2600.5, 2650, 2580.25, 2611, 123456.7), t + 2 * DAY);
+    expect(c).toMatchObject({ year: 2026, month: 9, day: 30, open: 2600.5, high: 2650, low: 2580.25, close: 2611, volume: 123456.7, live: false });
+  });
+
+  it('marks a candle live while its close time is in the future', () => {
+    const t = Date.UTC(2026, 9, 4);
+    expect(parseKline(row(t, 1, 1, 1, 1, 1), t + 3600_000).live).toBe(true);
+  });
+});
+
+describe('fetchMonthWithHistory', () => {
+  beforeEach(() => clearCache());
+
+  it('splits the month from its history and the following day', async () => {
+    const rows: RawKline[] = [];
+    // Aug 1 → Oct 1 2026
+    for (let t = Date.UTC(2026, 7, 1); t <= Date.UTC(2026, 9, 1); t += DAY) rows.push(row(t, 10, 11, 9, 10, 1));
+    const data = await fetchMonthWithHistory('ETHUSDT', 2026, 9, { fetchImpl: fakeFetch(rows), now: Date.UTC(2026, 9, 4) });
+    expect(data.month).toHaveLength(30);
+    expect(data.month[0].day).toBe(1);
+    expect(data.month[29].day).toBe(30);
+    expect(data.all.at(-1)?.month).toBe(10); // Oct 1 kept for checking the last forecast
+  });
+
+  it('maps HTTP errors to readable kinds', async () => {
+    await expect(fetchMonthWithHistory('ETHUSDT', 2026, 8, { fetchImpl: fakeFetch([], 429) })).rejects.toMatchObject({ kind: 'rate-limited' });
+    clearCache();
+    await expect(fetchMonthWithHistory('ETHUSDT', 2026, 8, { fetchImpl: fakeFetch([], 451) })).rejects.toBeInstanceOf(BinanceError);
+  });
+
+  it('recognises an unknown pair', async () => {
+    const res = fetchMonthWithHistory('XYZQUSDT', 2026, 8, { fetchImpl: fakeFetch({ code: -1121, msg: 'Invalid symbol.' }, 400) });
+    await expect(res).rejects.toMatchObject({ kind: 'invalid-symbol' });
+  });
+});

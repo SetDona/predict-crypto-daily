@@ -7,9 +7,10 @@ import { LiveBadge } from './components/LiveBadge';
 import { ChartSkeleton, ForecastSkeleton, SummarySkeleton } from './components/Skeletons';
 import { useMonthData, type MonthState } from './hooks/useMonthData';
 import { useLiveKline } from './hooks/useLiveKline';
-import { mergeLive } from './lib/live';
+import { useRecentDays } from './hooks/useRecentDays';
+import { mergeLive, mergeLiveCandles } from './lib/live';
 import { MONTH_NAMES, daysInMonth, isCurrentMonth, todayUTC } from './lib/dates';
-import { forecastAfter } from './lib/forecast';
+import { forecastTomorrow, type Forecast } from './lib/forecast';
 import { localZoneLabel } from './lib/format';
 import { QUOTE, type CoinId } from './lib/types';
 import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCoins';
@@ -21,17 +22,29 @@ export default function App() {
   });
   const [sel, setSel] = useState<number | null>(null);
   const symbol = `${ctl.coin}${QUOTE}`;
-  const { state: fetched, retry, refresh } = useMonthData(symbol, ctl.year, ctl.month);
-
-  // Live stream: only for the current month (past months are final) and only once the REST data is in.
-  const [livePaused, setLivePaused] = useState(false);
+  const { state: fetched, retry, refresh: refreshMonth } = useMonthData(symbol, ctl.year, ctl.month);
+  // The forecast is always for tomorrow, so it has its own data: the coin's last ~62 days up to today.
+  const { state: recent, refresh: refreshRecent } = useRecentDays(symbol);
   const currentMonth = isCurrentMonth(ctl.year, ctl.month);
-  const live = useLiveKline(symbol, currentMonth && !livePaused && fetched.status === 'ready', refresh);
+
+  // Live stream for today's candle. It feeds the forecast (tomorrow's estimated open) whatever month is on screen,
+  // and the chart/tiles only when the current month is shown (past months are final).
+  const [livePaused, setLivePaused] = useState(false);
+  const onReconnected = () => {
+    refreshRecent();
+    if (currentMonth) refreshMonth();
+  };
+  const live = useLiveKline(symbol, !livePaused && recent.status === 'ready', onReconnected);
+  const liveCandle = live.symbol === symbol ? live.candle : null;
   const state: MonthState = useMemo(() => {
-    if (fetched.status !== 'ready' || live.symbol !== symbol) return fetched;
-    const data = mergeLive(fetched.data, live.candle, ctl.year, ctl.month);
+    if (fetched.status !== 'ready' || !currentMonth) return fetched;
+    const data = mergeLive(fetched.data, liveCandle, ctl.year, ctl.month);
     return data === fetched.data ? fetched : { status: 'ready', data };
-  }, [fetched, live.candle, live.symbol, symbol, ctl.year, ctl.month]);
+  }, [fetched, liveCandle, currentMonth, ctl.year, ctl.month]);
+  const recentCandles = useMemo(
+    () => (recent.status === 'ready' ? mergeLiveCandles(recent.candles, liveCandle) : []),
+    [recent, liveCandle],
+  );
   const [recentCoins, setRecentCoins] = useState<CoinId[]>(() => loadRecentCoins());
   // Last coin that loaded fine, so an unknown symbol can offer a way back.
   const lastGood = useRef<CoinId>(ctl.coin);
@@ -57,12 +70,13 @@ export default function App() {
   // Active day: what you picked on the chart, otherwise today (current month) or day 1 (any other month).
   const selIdx = sel != null && sel < candles.length ? sel : currentMonth ? candles.length - 1 : 0;
 
-  const forecast = useMemo(() => {
-    if (state.status !== 'ready') return null;
-    const target = state.data.month[selIdx];
-    if (!target) return { ok: false as const, after: null, reason: 'No candles in this period, so there is nothing to forecast from.', daysUsed: 0 };
-    return forecastAfter(state.data.all, state.data.all.indexOf(target));
-  }, [state, selIdx]);
+  // Always tomorrow: the day after the latest candle, from the last 30 completed days. Not tied to the active day.
+  const forecast: Forecast | null = useMemo(() => {
+    if (recent.status === 'error') return { ok: false, after: null, reason: recent.message, daysUsed: 0 };
+    if (recent.status !== 'ready') return null;
+    if (!recentCandles.length) return { ok: false, after: null, reason: 'No recent candles for this coin.', daysUsed: 0 };
+    return forecastTomorrow(recentCandles);
+  }, [recent, recentCandles]);
 
   return (
     <div className="page">
@@ -76,7 +90,7 @@ export default function App() {
             </div>
           </div>
           <div className="header-right">
-            <LiveBadge live={live} paused={livePaused} onToggle={() => setLivePaused((p) => !p)} available={currentMonth} waiting={fetched.status === 'loading'} />
+            <LiveBadge live={live} paused={livePaused} onToggle={() => setLivePaused((p) => !p)} waiting={recent.status === 'loading'} />
             <div className="muted small">Days are UTC (a day opens 07:00 Phnom Penh) · times in your zone ({localZoneLabel()})</div>
           </div>
         </header>
@@ -84,14 +98,9 @@ export default function App() {
         <Controls value={ctl} onChange={update} recentCoins={recentCoins} onClearRecent={clearRecent} />
         {state.status === 'loading' ? <SummarySkeleton /> : <Summary coin={ctl.coin} day={candles[selIdx] ?? null} />}
 
-        {state.status === 'ready' && <ForecastPanel forecast={forecast} />}
+        {recent.status === 'loading' ? <ForecastSkeleton /> : <ForecastPanel forecast={forecast} />}
 
-        {state.status === 'loading' && (
-          <>
-            <ForecastSkeleton />
-            <ChartSkeleton label={`Loading ${symbol} for ${monthLabel}`} />
-          </>
-        )}
+        {state.status === 'loading' && <ChartSkeleton label={`Loading ${symbol} for ${monthLabel}`} />}
         {state.status === 'future' && <Placeholder>{monthLabel} hasn’t started yet.</Placeholder>}
         {state.status === 'error' && (
           <Placeholder>

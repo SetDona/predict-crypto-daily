@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backtest, bandsFrom, forecastAfter, quantile } from './forecast';
+import { backtest, bandsFrom, forecastAfter, forecastTomorrow, quantile } from './forecast';
 import type { Candle } from './types';
 
 const DAY = 86_400_000;
@@ -63,6 +63,16 @@ describe('forecastAfter', () => {
     if (!f.ok) throw new Error('expected ok');
     expect(f.bands).toEqual(bandsFrom(days.slice(30, 60)));
     expect(f.actual).toBeNull();
+  });
+
+  it('forecastTomorrow uses the latest candle and the 30 completed days before tomorrow', () => {
+    const withLive = [...days.slice(0, 60), candle(60, 160, 0.02, 0.02, true)];
+    const f = forecastTomorrow(withLive);
+    if (!f.ok) throw new Error('expected ok');
+    expect(f.after).toBe(withLive[60]);
+    expect(f.estOpen).toBe(withLive[60].close);
+    expect(f.windowFrom).toBe(days[30]);
+    expect(f.windowTo).toBe(days[59]);
   });
 
   it('refuses with fewer than 10 days', () => {

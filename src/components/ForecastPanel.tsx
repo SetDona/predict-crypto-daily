@@ -30,10 +30,13 @@ export function ForecastPanel({ forecast }: { forecast: Forecast | null }) {
           <h2 className="forecast-title ellipsis">{title}</h2>
           <div className="muted small ellipsis">
             {forecast?.ok
-              ? forecast.after.live
-                ? `Estimated open ${fmtPrice(forecast.estOpen)} (latest price; today’s candle is still forming)`
-                : `As estimated after the ${formatDayUTC(forecast.after.year, forecast.after.month, forecast.after.day, false)} close · open ${fmtPrice(forecast.estOpen)} · from ${forecast.daysUsed} days`
-              : ' '}
+              ? `Estimated open ${fmtPrice(forecast.estOpen)}${forecast.after.live ? ' (latest price; today’s candle is still forming)' : ''}`
+              : '\u00a0'}
+          </div>
+          <div className="muted small ellipsis">
+            {forecast?.ok
+              ? `From the last ${forecast.daysUsed} completed days: ${formatDayUTC(forecast.windowFrom.year, forecast.windowFrom.month, forecast.windowFrom.day, false)} – ${formatDayUTC(forecast.windowTo.year, forecast.windowTo.month, forecast.windowTo.day, false)}`
+              : '\u00a0'}
           </div>
         </div>
         {forecast?.ok ? <ForecastBody f={forecast} /> : <div className="forecast-empty">{forecast ? forecast.reason : 'Loading…'}</div>}
@@ -44,8 +47,8 @@ export function ForecastPanel({ forecast }: { forecast: Forecast | null }) {
 }
 
 function ForecastBody({ f }: { f: Extract<Forecast, { ok: true }> }) {
-  const { estOpen, bands: b, actual } = f;
-  const scale = Math.max(b.up80, b.down80, actual?.up ?? 0, actual?.down ?? 0) * 1.15 || 1;
+  const { estOpen, bands: b } = f;
+  const scale = Math.max(b.up80, b.down80) * 1.15 || 1;
   const pos = (p: number) => 50 + (p / scale) * 50;
   const d = (frac: number) => fmtDiff(estOpen * frac, estOpen);
 
@@ -84,16 +87,6 @@ function ForecastBody({ f }: { f: Extract<Forecast, { ok: true }> }) {
             <div className="range-tick-label mono" style={{ left: `${t.at}%`, color: t.color }}>{t.text}</div>
           </div>
         ))}
-        {actual && (
-          <>
-            {[{ at: pos(actual.up), text: 'Actual H' }, { at: pos(-actual.down), text: 'Actual L' }].map((m) => (
-              <div key={m.text}>
-                <div className="range-actual" style={{ left: `${m.at}%` }} />
-                <div className="range-actual-label mono" style={{ left: `${m.at}%`, transform: m.at > 82 ? 'translateX(calc(-100% - 4px))' : 'translateX(4px)' }}>{m.text}</div>
-              </div>
-            ))}
-          </>
-        )}
       </div>
 
       <table className="range-table">
@@ -110,26 +103,10 @@ function ForecastBody({ f }: { f: Extract<Forecast, { ok: true }> }) {
         </tbody>
       </table>
 
-      <div className="actual-row">
-        {actual ? (
-          <>
-            <span className="muted">
-              Actual{actual.candle.live ? ' so far' : ''} ({formatDayUTC(actual.candle.year, actual.candle.month, actual.candle.day, false)}):
-            </span>
-            <ActualChip label="High" text={d(actual.up)} inside={actual.up <= b.up80} />
-            <ActualChip label="Low" text={d(-actual.down)} inside={actual.down <= b.down80} />
-          </>
-        ) : (
-          <span className="muted">Actual: not known yet. This day hasn’t happened.</span>
-        )}
-      </div>
     </>
   );
 }
 
-function ActualChip({ label, text, inside }: { label: string; text: string; inside: boolean }) {
-  return <span className={`actual-chip mono ${inside ? 'inside' : 'beyond'}`}>{label} {text} · {inside ? 'inside' : 'beyond stretch'}</span>;
-}
 
 function Reliability({ f }: { f: Forecast | null }) {
   const bt = f?.ok ? f.backtest : null;
@@ -154,7 +131,7 @@ function Reliability({ f }: { f: Forecast | null }) {
         applied to the next open. Target: about 80% of days inside stretch. Shows how far the price may move, not which way.
         Not financial advice.
       </p>
-      <p className="muted small">Click a day on the chart to see the forecast for the day after it, next to what actually happened.</p>
+      <p className="muted small">Always tomorrow’s range, whichever month or day you’re viewing. It updates with the live price.</p>
     </div>
   );
 }

@@ -26,24 +26,27 @@ In development, requests to `/binance/...` are proxied to `https://data-api.bina
 | Chart (Candles / Line / Area, labels, volume) | `src/components/PriceChart.tsx` |
 | Range estimate panel | `src/components/ForecastPanel.tsx` |
 
-**One request per coin and month.** It fetches the month, about 62 days before it (history for the forecast) and
-the day after it (to check the month-end forecast). Past months are cached for the session; the current month is
+**One request per coin and month** for the chart and tiles: the month, about 62 days before it, and the day
+after it. Past months are cached for the session; the current month is
 always re-fetched.
 
 **Label rule.** `High − open` and `Low − open`, always using the same day's open, so High is never negative and Low
 never positive. Decimals depend on the price: ≥1000 → 0, ≥10 → 1, ≥1 → 2, otherwise 4.
 
-**Next-day range.** Over the last 30 completed days, it takes the median (typical) and 80th percentile (stretch) of
-`(high − open)/open` and `(open − low)/open`, then applies them to the next open (the selected day's close, or the
-live price for today). The live candle is never part of the history, and the forecast never uses future data
-(there's a test for this).
+**Tomorrow's range.** The forecast is always for **tomorrow**, whichever month or day you're viewing. It uses
+the coin's own last ~62 daily candles up to today (a separate request from the month on screen). Over the last
+30 completed days it takes the median (typical) and 80th percentile (stretch) of `(high − open)/open` and
+`(open − low)/open`, then applies them to tomorrow's estimated open: today's live price, updated by the stream.
+Today's unfinished candle is never part of the history, and the forecast never uses future data (there's a test
+for this). The panel lists the exact date range the estimate came from.
 
-**Live stream.** When you're viewing the current month, today's candle streams from
+**Live stream.** Today's candle streams from
 `wss://data-stream.binance.vision/ws/<symbol>@kline_1d` (Binance pushes it about every 2 s). The stream reconnects
 with exponential backoff, when the browser comes back online, and when it goes silent for 20 s. After each
 reconnect it refetches in the background to fill any gap. At midnight UTC the closed candle is finalised and
 the new day is appended. The header badge always shows the real state (Live / Connecting / Reconnecting / Offline /
-Paused); past months show "not live" because they're final.
+Paused). The stream always feeds the forecast (tomorrow's estimated open); the chart and tiles only change
+when the current month is on screen, since past months are final.
 
 **Summary tiles follow the active day.** Open, High, Low, Volume and the big price show the active day:
 today by default in the current month, day 1 when you open another month. Click a day on the chart (or Tab to it

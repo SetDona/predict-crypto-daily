@@ -138,3 +138,20 @@ export async function fetchMonthWithHistory(
 export function clearCache(): void {
   cache.clear();
 }
+
+/**
+ * The last `days` daily candles up to now (today's live candle included), for the forecast.
+ * Independent of the month on screen, because the forecast is always for tomorrow.
+ */
+export async function fetchRecentDays(
+  symbol: string,
+  opts: { days?: number; signal?: AbortSignal; fetchImpl?: typeof fetch; now?: number } = {},
+): Promise<Candle[]> {
+  const now = opts.now ?? Date.now();
+  const d = new Date(now);
+  const today = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return fetchDailyKlines(
+    { symbol, startTime: today - (opts.days ?? HISTORY_DAYS) * DAY_MS, endTime: now, signal: opts.signal },
+    opts.fetchImpl,
+  );
+}

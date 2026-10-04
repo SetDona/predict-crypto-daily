@@ -2,13 +2,11 @@ import { useEffect, useState } from 'react';
 import type { LiveState } from '../hooks/useLiveKline';
 
 /** Connection status for the live stream. Says plainly when prices are NOT live. */
-export function LiveBadge({ live, paused, onToggle, available, waiting }: {
+export function LiveBadge({ live, paused, onToggle, waiting }: {
   live: LiveState;
   paused: boolean;
   onToggle: () => void;
-  /** False when viewing a past month (nothing to stream). */
-  available: boolean;
-  /** True while the month's data is still loading (the stream starts after it). */
+  /** True while the first data is still loading (the stream starts after it). */
   waiting: boolean;
 }) {
   const [, tick] = useState(0);
@@ -16,10 +14,6 @@ export function LiveBadge({ live, paused, onToggle, available, waiting }: {
     const id = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(id);
   }, []);
-
-  if (!available) {
-    return <div className="live-badge is-off" title="Past months are final, so there is nothing to stream.">Past month · not live</div>;
-  }
 
   const ago = live.lastUpdate ? Math.max(0, Math.round((Date.now() - live.lastUpdate) / 1000)) : null;
   let cls = 'is-off';

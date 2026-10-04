@@ -88,6 +88,9 @@ export type Forecast =
       estOpen: number;
       bands: Bands;
       daysUsed: number;
+      /** First and last completed day in the window the bands came from. */
+      windowFrom: Candle;
+      windowTo: Candle;
       /** What the next day actually did, if it exists (may still be live). */
       actual: { candle: Candle; up: number; down: number } | null;
       backtest: Backtest | null;
@@ -114,7 +117,17 @@ export function forecastAfter(all: Candle[], index: number): Forecast {
     estOpen: after.close,
     bands: bandsFrom(window),
     daysUsed: window.length,
+    windowFrom: window[0],
+    windowTo: window[window.length - 1],
     actual: next ? { candle: next, up: upPct(next), down: downPct(next) } : null,
     backtest: backtest(history),
   };
+}
+
+/**
+ * The forecast the dashboard shows: always for the day after the LATEST candle (tomorrow, while today is live),
+ * from the last 30 completed days, no matter which month or day you're looking at.
+ */
+export function forecastTomorrow(recent: Candle[]): Forecast {
+  return forecastAfter(recent, recent.length - 1);
 }

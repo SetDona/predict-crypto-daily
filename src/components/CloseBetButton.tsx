@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Bet } from '../lib/bets';
 import { costsAt } from '../lib/bets';
+import { fmtBalance } from '../lib/format';
 import { fmtMoneyDiff, fmtPrice } from '../lib/format';
 import { GREEN, RED } from '../lib/colors';
 
@@ -20,13 +21,15 @@ export function CloseBetButton({ b, livePrice, onClose }: {
   if (step === 'idle') {
     return (
       <button type="button" className="close-bet" onClick={() => { setError(null); setStep('confirm'); }}
-        aria-label={`Close ${b.coin} ${b.side === 'high' ? 'High' : 'Low'} prediction now`}>
+        aria-label={`Close ${b.coin} ${b.side === 'high' ? 'Buy' : 'Sell'} position now`}>
         Close
       </button>
     );
   }
-  // Net of fees and funding so far: what would land in the wallet.
-  const now = livePrice != null ? costsAt(b, livePrice, Date.now()).net : null;
+  // What would land in the wallet: the result so far minus the closing fee (taker, a market close).
+  const c = livePrice != null ? costsAt(b, livePrice, Date.now()) : null;
+  const now = c?.net ?? null;
+  const closeFee = c && b.rates ? livePrice! * b.qty * b.rates.taker : 0;
   const confirm = async () => {
     setStep('busy');
     const err = await onClose(b.id, livePrice);
@@ -39,7 +42,7 @@ export function CloseBetButton({ b, livePrice, onClose }: {
     <span className="close-confirm" role="group" aria-label="Confirm closing">
       <span className="small">
         {livePrice != null
-          ? <>Close at {fmtPrice(livePrice)} → <strong style={{ color: now! >= 0 ? GREEN : RED }}>{fmtMoneyDiff(now!, 100)}</strong>?</>
+          ? <>Close at {fmtPrice(livePrice)} → <strong style={{ color: now! >= 0 ? GREEN : RED }}>{fmtMoneyDiff(now!, 100)}</strong>{closeFee > 0 && <> after fee close {fmtBalance(closeFee)}</>}?</>
           : 'Close at the current price?'}
       </span>
       <button type="button" className="close-bet danger" onClick={confirm} disabled={step === 'busy'}>

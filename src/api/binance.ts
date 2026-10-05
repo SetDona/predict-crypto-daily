@@ -155,3 +155,12 @@ export async function fetchRecentDays(
     opts.fetchImpl,
   );
 }
+
+/** Binance's server time in ms (GET /api/v3/time). Used to show "Binance time" and the UTC day close accurately. */
+export async function fetchServerTime(signal?: AbortSignal): Promise<number> {
+  const res = await fetch(`${BASE}/api/v3/time`, { signal });
+  if (!res.ok) throw new BinanceError(`Binance time request failed (HTTP ${res.status}).`, 'server', res.status);
+  const body = (await res.json()) as { serverTime?: number };
+  if (typeof body.serverTime !== 'number') throw new BinanceError('Binance time response was malformed.', 'server');
+  return body.serverTime;
+}

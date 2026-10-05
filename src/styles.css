@@ -22,7 +22,8 @@ button, select, input { font: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .page { padding: 28px 24px 40px; }
-.container { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+/* Full width: the layout fills the window (only the page padding at the edges). */
+.container { width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }
@@ -33,12 +34,17 @@ button, select, input { font: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* Header */
-.header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 20px; }
+.nav-count { font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--bg); color: var(--text-2); }
+.clock { display: flex; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.clock-item { display: flex; flex-direction: column; gap: 1px; padding: 2px 10px; min-width: 0; }
+.clock-item + .clock-item { border-left: 1px solid var(--grid); }
+.clock-label { font-size: 10px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.clock-time { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .brand { display: flex; align-items: center; gap: 12px; }
 .brand h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
 
 /* Controls */
-.controls { padding: 16px 18px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 20px 28px; }
 .field { display: flex; flex-direction: column; gap: 8px; }
 .field-label { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 /* Coin picker (combobox) */
@@ -71,12 +77,10 @@ button, select, input { font: inherit; }
 .picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px 2px; border-top: 1px solid var(--grid); }
 .picker-foot .small { font-size: 12px; }
 .picker-clear { flex: 0 0 auto; border: 0; background: transparent; color: #79c0ff; font-size: 12px; font-weight: 600; cursor: pointer; padding: 6px; border-radius: 6px; }
-.period { display: flex; gap: 10px; }
 .select {
   min-height: 44px; min-width: 140px; padding: 0 12px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); font-size: 14px;
 }
-.select-year { min-width: 100px; }
 .select option { background: var(--panel); color: var(--text); }
 .segmented { display: flex; border: 1px solid var(--border-strong); border-radius: 8px; padding: 3px; }
 .seg-btn {
@@ -84,59 +88,65 @@ button, select, input { font: inherit; }
   background: transparent; color: var(--muted); font-weight: 600; font-size: 14px;
 }
 .seg-btn[aria-pressed='true'] { background: var(--border-strong); color: var(--text); }
-.check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; color: var(--text-2); cursor: pointer; }
-.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--focus); }
 
 /* Summary */
-.summary { display: flex; flex-wrap: wrap; gap: 20px; }
-.hero { flex: 1 1 260px; padding: 18px 20px; display: flex; flex-direction: column; justify-content: center; gap: 6px; font-size: 14px; }
 .hero-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; }
 .hero-price { font-size: 34px; font-weight: 600; letter-spacing: -0.02em; }
-/* Fixed lines: the summary changes as you hover the chart below, so its height must never change. */
-.hero-label { white-space: nowrap; }
-.hero-caption { line-height: 1.35; min-height: 2.7em; }
 .chip { font-size: 14px; font-weight: 600; padding: 4px 8px; border-radius: 6px; }
-.tiles { flex: 999 1 560px; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-.tile { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
-.tile-value { font-size: 19px; font-weight: 600; }
-.tile-diff-main { align-self: flex-start; font-size: 19px; font-weight: 600; padding: 1px 8px; margin-left: -8px; border-radius: 6px; white-space: nowrap; }
-.tile-sub { font-size: 13px; color: var(--muted); }
-.tile-when { font-size: 12px; color: var(--dim); min-height: 16px; }
-.tile-when-skel { width: 90px; height: 12px; margin-top: 2px; }
 
-/* Tomorrow's estimate: one line under the summary */
-.estimate {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; min-height: 48px; padding: 10px 18px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; font-size: 14px;
-}
 .estimate-label { font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-.estimate-range strong { font-size: 16px; font-weight: 600; }
-.estimate-note { margin-left: auto; font-size: 12px; color: var(--muted); }
-.estimate-note.warn { color: #f0883e; }
+
+/* Compact summary strip: price | open | high | low | volume in one card. The 1px gaps show the card's
+   background as dividers, so they still work when cells wrap onto a second row (phones). */
+.card.summary-bar { display: flex; flex-wrap: wrap; gap: 1px; overflow: hidden; background: var(--border); }
+.sb-cell { flex: 0.6 1 90px; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; background: var(--panel); }
+.sb-hero { flex: 1 1 210px; justify-content: center; }
+/* High / Low carry three facts (move, price, tomorrow) so they get more room than Open / Volume. */
+.sb-wide { flex: 1.6 1 190px; }
+.sb-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 16px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.sb-hero .sb-label { font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.sb-live { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 11px; color: #3fb950; cursor: help; }
+.sb-live .live-dot { width: 6px; height: 6px; box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.2); }
+.sb-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--dim); }
+.summary-bar .hero-row { gap: 10px; align-items: center; }
+.summary-bar .hero-price { font-size: 26px; line-height: 1.15; }
+.summary-bar .chip { font-size: 12px; padding: 2px 6px; }
+.sb-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; line-height: 24px; }
+.sb-diff { font-size: 16px; font-weight: 600; padding: 0 6px; margin-left: -6px; border-radius: 5px; }
+.sb-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
+.sb-value { font-size: 16px; font-weight: 600; line-height: 24px; }
+.sb-est { display: flex; align-items: baseline; gap: 6px; min-height: 16px; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: help; }
+.sb-est-label { color: var(--muted); }
+.sb-est-range { font-weight: 600; }
+.sb-est-note { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.sb-est-note.warn { color: #f0883e; }
 
 /* Chart */
 .chart { padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 10px; }
-.chart-head { display: flex; flex-direction: column; gap: 8px; }
+.chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 34px; }
 .inspector {
-  /* Fixed height: its content changes on hover and must not push the chart around. */
-  height: 44px; overflow: hidden; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center;
-  gap: 4px 16px; font-size: 13px;
+  /* One line of fixed parts: its content changes on hover and must not push the chart around. */
+  display: flex; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap; min-width: 0;
 }
+.inspector-chg { font-size: 12px; padding: 2px 6px; }
+.chart-head-right { display: flex; align-items: center; gap: 14px; margin-left: auto; }
 .inspector i { font-style: normal; color: var(--muted); }
 .inspector-date { font-family: var(--sans); font-weight: 600; font-size: 14px; }
-.live-pill { font-family: var(--sans); font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--focus); color: #79c0ff; }
+.live-pill { font-family: var(--sans); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--focus); color: #79c0ff; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 12px; color: var(--muted); }
 .legend span { display: flex; align-items: center; gap: 6px; }
 .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .line-swatch { width: 16px; height: 2px; border-radius: 1px; display: inline-block; }
 .line-swatch.dashed { height: 0; border-top: 2px dashed var(--text-2); }
-.legend-rule { color: var(--text-2); }
+.legend-rule { color: var(--dim); border-bottom: 1px dotted var(--dim); cursor: help; }
 .chart-body { width: 100%; min-height: 200px; }
 .plot-wrap { position: relative; }
 .chart-svg { display: block; overflow: visible; }
 .chart-svg .grid { stroke: var(--grid); stroke-width: 1; }
 .chart-svg .axis-line { stroke: var(--border-strong); }
 .chart-svg .axis-text { fill: var(--muted); font-family: var(--mono); font-size: 12px; }
+.chart-svg .price-tag { fill: #0d1117; font-family: var(--mono); font-size: 12px; font-weight: 700; }
+.price-line { pointer-events: none; }
 .chart-svg .series { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-svg .open-line { stroke: var(--text-2); stroke-width: 1.5; stroke-dasharray: 4 4; }
 .chart-svg .day-label { font-family: var(--mono); font-size: 11px; }
@@ -155,7 +165,8 @@ button, select, input { font: inherit; }
   margin-top: 8px; min-height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--border-strong);
   background: transparent; color: #79c0ff; font-weight: 600; cursor: pointer;
 }
-.footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; }
+.footer { display: flex; justify-content: center; padding: 18px 0 8px; border-top: 1px solid var(--grid); font-size: 13px; color: var(--muted); }
+.footer-name { color: var(--text-2); font-weight: 600; }
 
 /* Below 900px there is no hover-driven layout risk (touch taps), so let rows grow instead of clipping. */
 /* Wallet */
@@ -215,7 +226,8 @@ button, select, input { font: inherit; }
 .bets-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 10px; border-top: 1px solid var(--grid); }
 .link-btn { border: 0; background: transparent; color: #79c0ff; font-size: 13px; font-weight: 600; cursor: pointer; padding: 6px; min-height: 32px; }
 .bets-empty { margin: 0; }
-.bets-table-wrap { overflow-x: auto; }
+/* position: relative keeps the table's .sr-only labels inside the scroll box (else they widen the page on phones). */
+.bets-table-wrap { overflow-x: auto; position: relative; }
 .bets-table { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
 .bets-table th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 6px 10px 6px 0; border-bottom: 1px solid var(--grid); }
 .bets-table td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--grid); color: var(--text-2); }
@@ -257,31 +269,16 @@ button, select, input { font: inherit; }
   .skel-fade { animation: none; opacity: 1; }
 }
 
-@media (max-width: 899px) {
-  .inspector { height: auto; }
-    }
+@media (max-width: 640px) {
+  .chart-head-right { width: 100%; justify-content: space-between; }
+}
 
 @media (max-width: 640px) {
   .page { padding: 20px 16px 32px; }
   .chart { padding: 16px; }
 }
 
-/* Testnet */
-.header-actions { display: flex; align-items: center; gap: 8px; }
-.testnet-btn {
-  min-height: 44px; padding: 0 14px; border-radius: 10px; cursor: pointer; border: 1px solid var(--border-strong);
-  background: transparent; color: var(--text-2); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
-}
-.testnet-btn:hover { border-color: var(--muted); color: var(--text); }
-.testnet-note { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); font-size: 13px; color: var(--text-2); line-height: 1.5; }
-.testnet-note.warn { border-color: #f0883e; }
-.testnet-note code, .testnet-disclaimer code { font-family: var(--mono); font-size: 12px; }
-.testnet-unit { font-size: 16px; color: var(--muted); }
-.testnet-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); }
-.testnet-facts .mono { color: var(--text-2); }
-.testnet-more { align-self: flex-start; }
-.testnet-disclaimer { margin: 0; line-height: 1.5; }
-.testnet-table .num { padding-left: 14px; }
+.header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 
 /* Futures costs */
 .cost-line { display: block; font-size: 11px; font-weight: 400; }
@@ -299,6 +296,9 @@ button, select, input { font: inherit; }
 .predict-lev { min-height: 40px; width: 90px; }
 .lev-line { display: block; margin-top: 2px; }
 .bets-table td.num, .bets-table th.num { padding-left: 16px; }
+/* Margin and Leverage sit between left-aligned columns, so they need space on their right too. */
+.bets-table .mid-num { padding-right: 24px; }
+.bets-table .lev-cell { text-align: center; padding-left: 8px; padding-right: 24px; font-weight: 600; }
 
 /* Calculation tooltips (Fee open / Fee close) */
 .calc-trigger { cursor: help; border-bottom: 1px dotted var(--dim); outline: none; }
@@ -317,3 +317,138 @@ button, select, input { font: inherit; }
 .calc-row.result .calc-op, .calc-row.result .calc-label, .calc-row.result .calc-value { border-top: 1px solid var(--border-strong); padding-top: 3px; margin-top: 2px; font-weight: 600; color: var(--text); }
 .calc-note { margin-top: 8px; color: var(--muted); line-height: 1.45; max-width: 296px; }
 .calc-row.space .calc-op, .calc-row.space .calc-label, .calc-row.space .calc-value { margin-top: 10px; }
+
+/* My Positions: list/grid toggle, TP/SL, cards, editor */
+.bets-head-right { display: flex; align-items: center; gap: 10px; }
+.view-toggle { padding: 2px; }
+.view-toggle .seg-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; font-size: 12px; }
+.levels { display: inline-flex; align-items: center; gap: 6px; }
+.levels-text { display: inline-flex; flex-direction: column; line-height: 1.25; font-size: 12px; font-weight: 600; }
+.levels-sl { color: var(--muted); font-weight: 500; }
+.edit-btn { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent; color: var(--text-2); cursor: pointer; }
+.edit-btn:hover, .edit-btn[aria-expanded='true'] { color: var(--text); border-color: var(--muted); }
+.edit-row td { background: var(--bg); padding: 10px 12px; }
+.tpsl-editor { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.tpsl-editor .predict-input { width: 100px; min-height: 36px; }
+.tpsl-info { display: flex; flex-direction: column; gap: 2px; flex: 1 1 220px; min-width: 0; white-space: normal; line-height: 1.45; }
+.tpsl-actions { display: flex; gap: 6px; }
+
+.pos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.pos-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); min-width: 0; }
+.pos-card.settled { opacity: 0.85; }
+.pos-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pos-coin { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; }
+.pos-lev { font-size: 12px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--border-strong); color: var(--text-2); }
+.pos-status { margin-left: auto; white-space: nowrap; }
+.pos-result { display: flex; align-items: baseline; gap: 8px; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
+.pos-result-label { font-family: var(--sans); font-size: 12px; font-weight: 400; }
+.pos-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin: 0; }
+.pos-kv > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pos-kv-wide { grid-column: 1 / -1; }
+.pos-kv dt { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.pos-kv dd { margin: 0; font-size: 13px; color: var(--text-2); }
+.pos-kv-wide .levels-text { flex-direction: row; gap: 10px; font-size: 13px; }
+.pos-card .tpsl-editor { padding: 10px; border-radius: 8px; border: 1px solid var(--border-strong); }
+.pos-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid var(--grid); }
+
+/* Order ticket (Predict today) */
+.ticket-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 16px; }
+.ticket-live { display: inline-flex; align-items: center; gap: 8px; }
+.ticket-price { font-size: 18px; font-weight: 600; color: var(--text); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.2); }
+.live-dot.stale { background: #f0883e; box-shadow: 0 0 0 3px rgba(240, 136, 62, 0.2); }
+.ticket { display: flex; flex-direction: column; gap: 12px; }
+/* The ticket can be stretched to the chart's height: keep every part at its natural height (the note's
+   flex-basis: 100% from .predict-note would otherwise take the free space and squash the summary). */
+.ticket > * { flex: 0 0 auto; }
+.ticket-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.side-btn {
+  display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 10px; align-items: center; text-align: left;
+  min-height: 56px; padding: 8px 16px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-2); cursor: pointer;
+}
+.side-btn svg { grid-row: 1 / span 2; }
+.side-name { font-size: 16px; font-weight: 700; }
+.side-sub { font-size: 12px; color: var(--muted); }
+.side-btn.high[aria-pressed='true'] { border-color: #3fb950; background: rgba(63, 185, 80, 0.12); color: #3fb950; }
+.side-btn.low[aria-pressed='true'] { border-color: #f85149; background: rgba(248, 81, 73, 0.12); color: #f85149; }
+.side-btn:hover:not(:disabled) { border-color: var(--muted); }
+.side-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ticket-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px 12px; align-items: end; }
+.ticket-fields .predict-input, .ticket-fields .predict-lev { width: 100%; min-height: 42px; }
+.place-btn { min-height: 42px; min-width: 140px; padding: 0 20px; border-radius: 8px; border: 0; font-weight: 700; font-size: 14px; cursor: pointer; color: #0d1117; }
+.place-btn.high { background: #3fb950; }
+.place-btn.low { background: #f85149; }
+.place-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.ticket-summary {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin: 0;
+  border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; background: var(--border-strong);
+}
+.ticket-summary > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; background: var(--bg); min-width: 0; }
+.ticket-summary dt { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.ticket-summary dd { margin: 0; font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ok-text { color: #3fb950; }
+@media (max-width: 760px) {
+  .ticket-fields { grid-template-columns: 1fr 1fr; }
+  .place-btn { grid-column: 1 / -1; }
+  .ticket-summary { grid-template-columns: 1fr 1fr; }
+  .header-actions { width: 100%; }
+  .clock { flex: 1 1 100%; justify-content: space-between; }
+  .clock-item { padding: 2px 6px; }
+  .wallet-btn { flex: 1 1 100%; justify-content: space-between; }
+}
+
+/* Order History page */
+.history { display: flex; flex-direction: column; gap: 14px; }
+.history-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.history-filter { display: flex; flex-direction: column; gap: 4px; }
+.history-filter .select { min-height: 36px; min-width: 120px; }
+.history-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 1px; margin: 0; border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; background: var(--border-strong); }
+.history-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; background: var(--bg); }
+.history-stats dt { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.history-stats dd { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.field-label .dim { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.amount-cell { display: inline-flex; align-items: center; gap: 8px; }
+.approx { opacity: 0.75; font-weight: 400; }
+
+/* Dashboard body: two columns. The right column is a size container, so the ticket and positions lay
+   themselves out by their own width (narrow column on desktop, full width when stacked). */
+.dash-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 460px); gap: 20px; align-items: stretch; }
+/* Equal height: the ticket card stretches to the bottom of the chart. */
+.dash-side > .predict { flex: 1 1 auto; }
+.dash-main, .dash-side { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.dash-side { container-type: inline-size; }
+/* Stacked (below 1100px): market bar → ticket → chart.
+   The left column dissolves (display: contents) so the ticket can sit between its children. */
+@media (max-width: 1099px) {
+  .dash-body { display: flex; flex-direction: column; align-items: stretch; gap: 20px; }
+  .dash-main { display: contents; }
+  .dash-main > * { order: 3; }
+  .dash-main > :nth-child(1) { order: 1; } /* the market bar */
+  .dash-side { order: 2; }
+}
+@container (max-width: 640px) {
+  .ticket-fields { grid-template-columns: 1fr 1fr; }
+  .place-btn { grid-column: 1 / -1; }
+  .ticket-summary { grid-template-columns: 1fr 1fr; }
+  .pos-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* My Positions: its own full-width card below the two columns. */
+.positions-card { padding: 12px 18px; display: flex; flex-direction: column; gap: 10px; }
+.positions-card .bets-head { padding-top: 0; border-top: 0; flex-wrap: wrap; }
+/* Tabs: My Positions | Order History, styled like the old page switch. */
+.pos-tabs { padding: 3px; border-radius: 10px; }
+.pos-tabs .seg-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; border-radius: 7px; }
+.pos-tabs .seg-btn[aria-selected='true'] { background: var(--border-strong); color: var(--text); }
+
+/* Market bar: the coin picker inside the price cell. Chart style switch: icons in the chart header. */
+.coin-picker.compact .picker-trigger {
+  min-height: 28px; min-width: 0; margin-left: -8px; padding: 0 6px 0 8px; gap: 6px; font-size: 14px;
+  border-color: transparent; background: transparent;
+}
+.coin-picker.compact .picker-trigger:hover, .coin-picker.compact .picker-trigger[aria-expanded='true'] { border-color: var(--border-strong); background: var(--bg); }
+.sb-hero .sb-label { justify-content: flex-start; gap: 8px; }
+.sb-day { min-width: 0; color: var(--muted); }
+.sb-hero .sb-live { margin-left: auto; }
+.mode-switch { padding: 2px; }
+.mode-switch .seg-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 0 8px; }

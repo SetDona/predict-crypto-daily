@@ -6,26 +6,6 @@ function Bar({ w, h = 14, className = '' }: { w: number | string; h?: number; cl
   return <span className={`skel ${className}`} style={{ width: typeof w === 'number' ? `${w}px` : w, height: h }} />;
 }
 
-export function SummarySkeleton() {
-  return (
-    <section className="summary skel-fade" aria-hidden="true">
-      <div className="card hero">
-        <Bar w={170} h={14} />
-        <Bar w={210} h={34} />
-        <Bar w={190} h={12} />
-      </div>
-      <div className="tiles">
-        {Array.from({ length: 4 }, (_, i) => (
-          <div key={i} className="card tile">
-            <Bar w={90} h={11} />
-            <Bar w={110} h={20} />
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 export function ChartSkeleton({ label }: { label: string }) {
   // Deterministic "candle" heights so the placeholder looks like a chart without suggesting real data.
   const bars = Array.from({ length: 30 }, (_, i) => 30 + ((i * 37) % 45));

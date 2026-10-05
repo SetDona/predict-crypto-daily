@@ -1,70 +1,30 @@
+import type { ReactNode } from 'react';
 import type { CoinId, GraphMode } from '../lib/types';
-import { MONTH_NAMES, isFutureMonth, todayUTC } from '../lib/dates';
-import { Segmented } from './Segmented';
-import { CoinPicker } from './CoinPicker';
-
-const FIRST_YEAR = 2019;
 
 export interface ControlsValue {
   coin: CoinId;
-  year: number;
-  month: number;
   mode: GraphMode;
-  showVol: boolean;
 }
 
-export function Controls({ value, onChange, recentCoins, onClearRecent }: {
-  value: ControlsValue;
-  onChange: (patch: Partial<ControlsValue>) => void;
-  recentCoins: CoinId[];
-  onClearRecent: () => void;
-}) {
-  const thisYear = todayUTC().year;
-  const years = Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => FIRST_YEAR + i);
+const icon = (body: ReactNode) => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{body}</svg>
+);
 
+const MODES: { id: GraphMode; label: string; icon: ReactNode }[] = [
+  { id: 'candle', label: 'Candles', icon: icon(<><path d="M7 3v18M17 3v18" /><rect x="4.5" y="7" width="5" height="9" rx="1" /><rect x="14.5" y="5" width="5" height="8" rx="1" /></>) },
+  { id: 'line', label: 'Line', icon: icon(<path d="M3 17l5-6 4 4 9-10" />) },
+  { id: 'area', label: 'Area', icon: icon(<><path d="M3 17l5-6 4 4 9-10v16H3z" fill="currentColor" fillOpacity="0.25" stroke="none" /><path d="M3 17l5-6 4 4 9-10" /></>) },
+];
+
+/** Chart style as a compact icon switch; the name shows on hover and is read by screen readers. */
+export function ModeSwitch({ value, onChange }: { value: GraphMode; onChange: (mode: GraphMode) => void }) {
   return (
-    <section className="card controls" aria-label="Filters">
-      <CoinPicker value={value.coin} recent={recentCoins} onSelect={(coin) => onChange({ coin })} onClearRecent={onClearRecent} />
-
-      <div className="period">
-        <div className="field">
-          <label className="field-label" htmlFor="month-select">Month</label>
-          <select id="month-select" className="select" value={value.month} onChange={(e) => onChange({ month: Number(e.target.value) })}>
-            {MONTH_NAMES.map((name, i) => (
-              <option key={name} value={i + 1} disabled={isFutureMonth(value.year, i + 1)}>{name}</option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label className="field-label" htmlFor="year-select">Year</label>
-          <select
-            id="year-select"
-            className="select select-year"
-            value={value.year}
-            onChange={(e) => {
-              const year = Number(e.target.value);
-              const t = todayUTC();
-              // Clamp to the current month if the chosen year would make the month a future one.
-              onChange({ year, month: year === t.year && value.month > t.month ? t.month : value.month });
-            }}
-          >
-            {years.map((y) => <option key={y} value={y}>{y}</option>)}
-          </select>
-        </div>
-      </div>
-
-      <Segmented<GraphMode>
-        label="Graph mode"
-        value={value.mode}
-        onChange={(mode) => onChange({ mode })}
-        options={[{ id: 'candle', label: 'Candles' }, { id: 'line', label: 'Line' }, { id: 'area', label: 'Area' }]}
-      />
-
-
-      <label className="check" htmlFor="vol-toggle">
-        <input id="vol-toggle" type="checkbox" checked={value.showVol} onChange={(e) => onChange({ showVol: e.target.checked })} />
-        Show volume
-      </label>
-    </section>
+    <div className="segmented mode-switch" role="group" aria-label="Chart style">
+      {MODES.map((m) => (
+        <button key={m.id} type="button" className="seg-btn" aria-pressed={value === m.id} aria-label={m.label} title={m.label} onClick={() => onChange(m.id)}>
+          {m.icon}
+        </button>
+      ))}
+    </div>
   );
 }

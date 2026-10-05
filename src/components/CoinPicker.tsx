@@ -7,6 +7,8 @@ interface Props {
   recent: CoinId[];
   onSelect: (coin: CoinId) => void;
   onClearRecent: () => void;
+  /** No visible "Coin" label and a borderless trigger, for use inside the market bar. */
+  compact?: boolean;
 }
 
 type Option = { coin: CoinId; group: 'custom' | 'recent' | 'popular' };
@@ -15,7 +17,7 @@ type Option = { coin: CoinId; group: 'custom' | 'recent' | 'popular' };
  * Searchable coin dropdown (ARIA combobox). Type to filter the list, or type any symbol and press Enter
  * to load it; it is saved to "Recent" only after Binance confirms the pair exists.
  */
-export function CoinPicker({ value, recent, onSelect, onClearRecent }: Props) {
+export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -23,6 +25,26 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent }: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const id = useId();
+  // The list is position: fixed under the trigger (so the market bar's overflow: hidden can't clip it). It's measured
+  // when opening, before the first paint, and follows the trigger on scroll / resize (a phone keyboard opening
+  // scrolls and resizes the page, so closing on those would shut the list the moment you tap it).
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  function measure() {
+    const r = triggerRef.current?.getBoundingClientRect();
+    if (r) setPos({ top: Math.round(r.bottom + 6), left: Math.round(Math.max(8, Math.min(r.left, window.innerWidth - 308))) });
+  }
+  function openList() {
+    measure();
+    setOpen(true);
+  }
+  useEffect(() => {
+    if (!open) return;
+    let frame = 0;
+    const follow = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
+    window.addEventListener('scroll', follow, true);
+    window.addEventListener('resize', follow);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); };
+  }, [open]);
 
   const typed = normalizeCoin(query);
   const needle = (typed ?? query.trim().toUpperCase()).replace(/[^A-Z0-9]/g, '');
@@ -93,8 +115,8 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent }: Props) {
   let lastGroup: Option['group'] | null = null;
 
   return (
-    <div className="field coin-picker" ref={rootRef}>
-      <span className="field-label" id={`${id}-label`}>Coin</span>
+    <div className={compact ? 'coin-picker compact' : 'field coin-picker'} ref={rootRef}>
+      <span className={compact ? 'sr-only' : 'field-label'} id={`${id}-label`}>Coin</span>
       <button
         ref={triggerRef}
         type="button"
@@ -102,7 +124,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent }: Props) {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-labelledby={`${id}-label ${id}-value`}
-        onClick={() => (open ? close() : setOpen(true))}
+        onClick={() => (open ? close() : openList())}
       >
         <span id={`${id}-value`}><span className="mono strong">{value}</span> <span className="muted">/ {QUOTE}</span></span>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -111,7 +133,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent }: Props) {
       </button>
 
       {open && (
-        <div className="picker-pop">
+        <div className="picker-pop" style={pos ? { position: 'fixed', top: pos.top, left: pos.left } : undefined}>
           <input
             className="picker-input"
             role="combobox"

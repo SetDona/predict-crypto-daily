@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { Candle, GraphMode } from '../lib/types';
 import { fmtDiff, fmtPct, fmtPrice, fmtVol } from '../lib/format';
 import { formatDayUTC } from '../lib/dates';
@@ -12,12 +13,13 @@ const XAXIS_H = 24;
 
 interface Props {
   candles: Candle[];
+  /** Number of day slots on the x axis (the last N days; fewer candles leave the right side empty). */
   days: number;
   mode: GraphMode;
-  showVol: boolean;
   selIdx: number;
   onSelect: (i: number) => void;
-  monthShort: string;
+  /** The chart style switch, shown at the right of the header. */
+  modeSwitch?: ReactNode;
 }
 
 /** Same-day label rule: High − open (always ≥ 0) and Low − open (always ≤ 0). */
@@ -25,29 +27,32 @@ const hiDiff = (c: Candle) => fmtDiff(c.high - c.open, c.open);
 const loDiff = (c: Candle) => fmtDiff(c.low - c.open, c.open);
 
 export function PriceChart(props: Props) {
-  const { candles, days, mode, showVol, selIdx, onSelect, monthShort } = props;
+  const { candles, days, mode, selIdx, onSelect, modeSwitch } = props;
   const [ref, width] = useElementWidth<HTMLDivElement>();
   const sel = candles[selIdx];
 
   return (
     <section className="card chart" aria-label="Daily price chart">
+      {/* One row: the active day and its close on the left; legend and chart style on the right. Open, high, low
+          and volume are in the market bar right above (same day), so they aren't repeated here. */}
       <div className="chart-head">
-        <div className="inspector mono" aria-live="polite">
+        <div className="inspector" aria-live="polite">
           <span className="inspector-date">{formatDayUTC(sel.year, sel.month, sel.day)}</span>
-          <span><i>O</i> {fmtPrice(sel.open)}</span>
-          <span><i>H</i> {fmtPrice(sel.high)} ({hiDiff(sel)} · {fmtPct((sel.high - sel.open) / sel.open)})</span>
-          <span><i>L</i> {fmtPrice(sel.low)} ({loDiff(sel)} · {fmtPct((sel.low - sel.open) / sel.open)})</span>
-          <span><i>C</i> {fmtPrice(sel.close)}</span>
-          <span><i>V</i> {fmtVol(sel.volume)}</span>
-          <span style={{ color: sel.close >= sel.open ? UP : DOWN }}>{fmtPct((sel.close - sel.open) / sel.open)}</span>
-          {sel.live && <span className="live-pill">Live · still forming</span>}
+          {sel.live && <span className="live-pill" title="Today’s candle is still forming">Live</span>}
+          <span className="mono"><i>C</i> {fmtPrice(sel.close)}</span>
+          <span className="chip mono inspector-chg" style={{ color: sel.close >= sel.open ? UP : DOWN, background: alpha(sel.close >= sel.open ? UP : DOWN, 0.14) }}>
+            {fmtPct((sel.close - sel.open) / sel.open)}
+          </span>
         </div>
-        <Legend mode={mode} />
+        <div className="chart-head-right">
+          <Legend mode={mode} />
+          {modeSwitch}
+        </div>
       </div>
       <div ref={ref} className="chart-body">
         {width > 0 && renderChart(width)}
       </div>
-      <span className="sr-only">Selected {monthShort} day {sel.day}</span>
+      <span className="sr-only">Selected {formatDayUTC(sel.year, sel.month, sel.day)}</span>
     </section>
   );
 
@@ -77,15 +82,21 @@ export function PriceChart(props: Props) {
 
     const ticks = [0, 1, 2, 3, 4].map((k) => hi - ((hi - lo) * k) / 4);
     const maxVol = Math.max(...candles.map((c) => c.volume));
+    // Price line: the latest price (today's close so far) across the plot, with a tag on the price axis.
+    const last = candles[candles.length - 1];
+    const lastY = y(last.close);
+    const lastColor = last.close >= last.open ? UP : DOWN;
+    const TAG_H = 18;
 
     return (
       <>
         <div className="plot-wrap" style={{ height: totalH }}>
-          <svg width={width} height={totalH} className="chart-svg" role="img" aria-label={`${monthShort} daily ${mode} chart`}>
+          <svg width={width} height={totalH} className="chart-svg" role="img" aria-label={`Last ${days} days, daily ${mode} chart`}>
             {ticks.map((v, k) => (
               <g key={k}>
                 <line x1={0} x2={plotW} y1={y(v)} y2={y(v)} className="grid" />
-                <text x={plotW + GAP} y={y(v) + 4} className="axis-text">{fmtPrice(v)}</text>
+                {/* Hidden where the price tag sits, so the two don't overlap. */}
+                {Math.abs(y(v) - lastY) > TAG_H && <text x={plotW + GAP} y={y(v) + 4} className="axis-text">{fmtPrice(v)}</text>}
               </g>
             ))}
             {sel && <rect x={selIdx * slot} y={pad} width={slot} height={PLOT_H} fill="rgba(139,148,158,0.13)" />}
@@ -139,6 +150,11 @@ export function PriceChart(props: Props) {
                 ),
               )}
 
+            <g className="price-line" aria-hidden="true">
+              <line x1={0} x2={plotW + GAP - 2} y1={lastY} y2={lastY} stroke={lastColor} strokeWidth={1} strokeDasharray="4 3" opacity={0.85} />
+              <rect x={plotW + GAP - 6} y={lastY - TAG_H / 2} width={AXIS_W + 4} height={TAG_H} rx={4} fill={lastColor} />
+              <text x={plotW + GAP} y={lastY + 4} className="price-tag">{fmtPrice(last.close)}</text>
+            </g>
           </svg>
 
           <div className="hit-layer" style={{ top: pad, width: plotW, height: PLOT_H }}>
@@ -149,7 +165,7 @@ export function PriceChart(props: Props) {
                   key={i}
                   type="button"
                   className="slot"
-                  aria-label={`Select ${monthShort} ${c.day}: open ${fmtPrice(c.open)}, high ${fmtPrice(c.high)} (${hiDiff(c)}), low ${fmtPrice(c.low)} (${loDiff(c)}), close ${fmtPrice(c.close)}`}
+                  aria-label={`Select ${formatDayUTC(c.year, c.month, c.day, false)}: open ${fmtPrice(c.open)}, high ${fmtPrice(c.high)} (${hiDiff(c)}), low ${fmtPrice(c.low)} (${loDiff(c)}), close ${fmtPrice(c.close)}`}
                   aria-pressed={i === selIdx}
                   // Click (or Enter / Space) sets the active day; hovering only highlights.
                   onClick={() => onSelect(i)}
@@ -161,29 +177,34 @@ export function PriceChart(props: Props) {
           </div>
         </div>
 
-        {showVol && (
-          <svg width={width} height={VOL_H} className="chart-svg" aria-hidden="true">
-            <line x1={0} x2={plotW} y1={0.5} y2={0.5} className="grid" />
-            {candles.map((c, i) => {
-              const h = ((c.volume / maxVol) * (VOL_H - 8));
-              return (
-                <rect key={c.openTime} x={x(i) - slot * 0.28} width={slot * 0.56} y={VOL_H - h} height={h}
-                  fill={c.close >= c.open ? UP : DOWN} opacity={c.live ? 0.3 : 0.55} />
-              );
-            })}
-            <text x={plotW + GAP} y={14} className="axis-text">{fmtVol(maxVol)}</text>
-            <text x={plotW + GAP} y={VOL_H - 2} className="axis-text">Vol</text>
-          </svg>
-        )}
+        {/* Volume is always shown. */}
+        <svg width={width} height={VOL_H} className="chart-svg" aria-hidden="true">
+          <line x1={0} x2={plotW} y1={0.5} y2={0.5} className="grid" />
+          {candles.map((c, i) => {
+            const h = ((c.volume / maxVol) * (VOL_H - 8));
+            return (
+              <rect key={c.openTime} x={x(i) - slot * 0.28} width={slot * 0.56} y={VOL_H - h} height={h}
+                fill={c.close >= c.open ? UP : DOWN} opacity={c.live ? 0.3 : 0.55} />
+            );
+          })}
+          <text x={plotW + GAP} y={14} className="axis-text">{fmtVol(maxVol)}</text>
+          <text x={plotW + GAP} y={VOL_H - 2} className="axis-text">Vol</text>
+        </svg>
 
         <svg width={width} height={XAXIS_H} className="chart-svg" aria-hidden="true">
           <line x1={0} x2={plotW} y1={0.5} y2={0.5} className="axis-line" />
-          {Array.from({ length: days }, (_, i) => i + 1)
-            .filter((d) => d === 1 || d === days || (d % 5 === 0 && days - d >= 3))
-            .map((d) => (
-              <text key={d} x={x(d - 1)} y={17} textAnchor="middle" className="axis-text">{d}</text>
-            ))}
-          <text x={plotW + GAP} y={17} className="axis-text">{monthShort}</text>
+          {/* Every 5th day counted back from the newest (every 10th when days are too narrow for the labels, e.g. phones);
+              the month name on the first label and when it changes. */}
+          {candles.map((c, i) => {
+            const step = slot * 5 < 48 ? 10 : 5;
+            if ((candles.length - 1 - i) % step !== 0) return null;
+            const prev = i - step >= 0 ? candles[i - step] : null;
+            const text = !prev || prev.month !== c.month ? formatDayUTC(c.year, c.month, c.day, false) : String(c.day);
+            // The newest label ends at the plot edge, so it never runs into the "30d · UTC" note on narrow screens.
+            const newest = i === candles.length - 1;
+            return <text key={c.openTime} x={newest ? plotW : x(i)} y={17} textAnchor={newest ? 'end' : 'middle'} className="axis-text">{text}</text>;
+          })}
+          <text x={plotW + GAP} y={17} className="axis-text">{days}d · UTC</text>
         </svg>
       </>
     );
@@ -205,7 +226,7 @@ function Legend({ mode }: { mode: GraphMode }) {
           <span><i className="line-swatch" style={{ background: DOWN }} />Low</span>
         </>
       )}
-      <span className="mono legend-rule">Labels = High − open · Low − open (same day)</span>
+      <span className="legend-rule" title="The numbers above and below each day are High − open and Low − open of that same day.">labels vs open</span>
     </div>
   );
 }

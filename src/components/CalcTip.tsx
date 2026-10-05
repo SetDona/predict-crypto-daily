@@ -19,7 +19,13 @@ const MARGIN = 8;
  * Shows how a number was calculated, line by line, on hover, keyboard focus or tap. The box is placed with
  * `position: fixed` in a portal, so the table's horizontal scroll container can't clip it.
  */
-export function CalcTip({ title, lines, note, children }: { title: string; lines: CalcLine[]; note?: string; children: ReactNode }) {
+type Live<T> = T | (() => T);
+
+/**
+ * Pass functions for `title`, `lines` or `note` to make them live: while the box is open they're re-read every
+ * second (used for countdowns).
+ */
+export function CalcTip({ title, lines, note, children }: { title: Live<string>; lines: Live<CalcLine[]>; note?: Live<string | undefined>; children: ReactNode }) {
   const id = useId();
   const trigger = useRef<HTMLSpanElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -52,6 +58,18 @@ export function CalcTip({ title, lines, note, children }: { title: string; lines
     };
   }, [open]);
 
+  // Tick once a second while open, for live contents.
+  const live = typeof title === 'function' || typeof lines === 'function' || typeof note === 'function';
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!open || !live) return;
+    const t = setInterval(() => setTick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [open, live]);
+  const titleNow = typeof title === 'function' ? title() : title;
+  const linesNow = typeof lines === 'function' ? lines() : lines;
+  const noteNow = typeof note === 'function' ? note() : note;
+
   const show = () => setOpen(true);
   return (
     <>
@@ -63,9 +81,9 @@ export function CalcTip({ title, lines, note, children }: { title: string; lines
       {open && createPortal(
         <div ref={box} id={id} role="tooltip" className="calc-tip"
           style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: 0, visibility: 'hidden' }}>
-          <div className="calc-title">{title}</div>
+          <div className="calc-title">{titleNow}</div>
           <div className="calc-grid">
-            {lines.map((l, i) => (
+            {linesNow.map((l, i) => (
               <div key={i} className={`calc-row${l.result ? ' result' : ''}${l.space ? ' space' : ''}`}>
                 <span className="calc-op">{l.op ?? ''}</span>
                 <span className="calc-label">{l.label}</span>
@@ -73,7 +91,7 @@ export function CalcTip({ title, lines, note, children }: { title: string; lines
               </div>
             ))}
           </div>
-          {note && <div className="calc-note">{note}</div>}
+          {noteNow && <div className="calc-note">{noteNow}</div>}
         </div>,
         document.body,
       )}

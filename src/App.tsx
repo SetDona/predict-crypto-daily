@@ -1,44 +1,43 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Controls, type ControlsValue } from './components/Controls';
+import { ModeSwitch, type ControlsValue } from './components/Controls';
+import { CoinPicker } from './components/CoinPicker';
 import { Summary } from './components/Summary';
-import { EstimateLine } from './components/EstimateLine';
+import { MyPositions } from './components/MyPositions';
+import { HeaderClock } from './components/HeaderClock';
 import { PriceChart } from './components/PriceChart';
 import { PredictBar } from './components/PredictBar';
 import { WalletButton, WalletDrawer } from './components/Wallet';
-import { TestnetButton, TestnetDrawer } from './components/Testnet';
 import { useBets } from './hooks/useBets';
 import { useLiveBetPrices } from './hooks/useLiveBetPrices';
 import { summarize, type LivePrice } from './lib/bets';
-import { ChartSkeleton, SummarySkeleton } from './components/Skeletons';
-import { useMonthData, type MonthState } from './hooks/useMonthData';
+import { ChartSkeleton } from './components/Skeletons';
 import { useLiveKline } from './hooks/useLiveKline';
 import { useRecentDays } from './hooks/useRecentDays';
-import { mergeLive, mergeLiveCandles } from './lib/live';
-import { MONTH_NAMES, daysInMonth, isCurrentMonth, todayUTC } from './lib/dates';
+import { useCoinRoute } from './hooks/useCoinRoute';
+import { mergeLiveCandles } from './lib/live';
 import { forecastTomorrow, type Forecast } from './lib/forecast';
-import { localZoneLabel } from './lib/format';
-import { QUOTE, type Candle, type CoinId } from './lib/types';
+import { QUOTE, type Candle, type CoinId, type GraphMode } from './lib/types';
 import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCoins';
 
-export default function App() {
-  const t = todayUTC();
-  const [ctl, setCtl] = useState<ControlsValue>({
-    coin: 'ETH', year: t.year, month: t.month, mode: 'candle', showVol: true,
-  });
-  const [sel, setSel] = useState<number | null>(null);
-  const symbol = `${ctl.coin}${QUOTE}`;
-  const { state: fetched, retry, refresh: refreshMonth } = useMonthData(symbol, ctl.year, ctl.month);
-  // The forecast is always for tomorrow, so it has its own data: the coin's last ~62 days up to today.
-  const { state: recent, refresh: refreshRecent } = useRecentDays(symbol);
-  const currentMonth = isCurrentMonth(ctl.year, ctl.month);
+/** The chart always shows the last 30 UTC days, today included. */
+const CHART_DAYS = 30;
 
-  // Live stream for today's candle. It feeds the forecast (tomorrow's estimated open) whatever month is on screen,
-  // and the chart/tiles only when the current month is shown (past months are final).
-  const onReconnected = () => {
-    refreshRecent();
-    if (currentMonth) refreshMonth();
-  };
-  const live = useLiveKline(symbol, recent.status === 'ready', onReconnected);
+export default function App() {
+  // The coin is in the address (#/BTC): bookmarkable, shareable, Back / Forward switch coins.
+  const [coin, goCoin] = useCoinRoute('ETH');
+  const [mode, setMode] = useState<GraphMode>('candle');
+  const ctl: ControlsValue = { coin, mode };
+  useEffect(() => {
+    document.title = `${coin}/${QUOTE} · Crypto Daily`;
+  }, [coin]);
+  // The active day, by its open time (not its index), so it stays put when a new day starts or the coin changes.
+  const [selTime, setSelTime] = useState<number | null>(null);
+  const symbol = `${ctl.coin}${QUOTE}`;
+  // One source for the chart, the market bar and the forecast: the coin's last ~62 daily candles up to today.
+  const { state: recent, refresh: refreshRecent, retry } = useRecentDays(symbol);
+
+  // Live stream for today's candle; after a reconnect, refetch to fill any gap it missed.
+  const live = useLiveKline(symbol, recent.status === 'ready', refreshRecent);
   const liveCandle = live.symbol === symbol ? live.candle : null;
   // Bets take their entry from the live price, so it must be current (not a stale tick from a dead connection).
   const [clock, setClock] = useState(() => Date.now());
@@ -50,7 +49,6 @@ export default function App() {
 
   const wallet = useBets();
   const [walletOpen, setWalletOpen] = useState(false);
-  const [testnetOpen, setTestnetOpen] = useState(false);
 
   // Live prices for every coin with an open prediction, so results and Close work whichever coin is on screen.
   const betCoins = useMemo(
@@ -72,39 +70,32 @@ export default function App() {
     if (liveCandle) ticks[ctl.coin] = liveCandle;
     wallet.applyTicks(ticks);
   }, [others.candles, liveCandle, ctl.coin, wallet.applyTicks]);
-  const state: MonthState = useMemo(() => {
-    if (fetched.status !== 'ready' || !currentMonth) return fetched;
-    const data = mergeLive(fetched.data, liveCandle, ctl.year, ctl.month);
-    return data === fetched.data ? fetched : { status: 'ready', data };
-  }, [fetched, liveCandle, currentMonth, ctl.year, ctl.month]);
   const recentCandles = useMemo(
     () => (recent.status === 'ready' ? mergeLiveCandles(recent.candles, liveCandle) : []),
     [recent, liveCandle],
   );
+  const candles = useMemo(() => recentCandles.slice(-CHART_DAYS), [recentCandles]);
   const [recentCoins, setRecentCoins] = useState<CoinId[]>(() => loadRecentCoins());
   // Last coin that loaded fine, so an unknown symbol can offer a way back.
   const lastGood = useRef<CoinId>(ctl.coin);
 
   // Save a typed coin to Recent only once Binance has confirmed the pair (and returned candles).
   useEffect(() => {
-    if (state.status !== 'ready') return;
+    if (recent.status !== 'ready') return;
     lastGood.current = ctl.coin;
-    if (state.data.all.length > 0) setRecentCoins((list) => addRecentCoin(ctl.coin, list));
-  }, [state, ctl.coin]);
+    if (recent.candles.length > 0) setRecentCoins((list) => addRecentCoin(ctl.coin, list));
+  }, [recent, ctl.coin]);
 
+  // A new coin keeps the day you were looking at (same dates).
   const update = (patch: Partial<ControlsValue>) => {
-    setCtl((c) => ({ ...c, ...patch }));
-    // A new month starts on its default day; a new coin keeps the day you were looking at.
-    if ('year' in patch || 'month' in patch) setSel(null);
+    if (patch.coin) goCoin(patch.coin);
+    if (patch.mode) setMode(patch.mode);
   };
   const clearRecent = () => setRecentCoins(clearRecentCoins());
 
-  const monthName = MONTH_NAMES[ctl.month - 1];
-  const monthLabel = `${monthName} ${ctl.year}`;
-  const monthShort = `${monthName.slice(0, 3)} ${ctl.year}`;
-  const candles = state.status === 'ready' ? state.data.month : [];
-  // Active day: what you picked on the chart, otherwise today (current month) or day 1 (any other month).
-  const selIdx = sel != null && sel < candles.length ? sel : currentMonth ? candles.length - 1 : 0;
+  // Active day: what you picked on the chart, otherwise today (the newest candle).
+  const picked = selTime == null ? -1 : candles.findIndex((c) => c.openTime === selTime);
+  const selIdx = picked >= 0 ? picked : candles.length - 1;
 
   // Always tomorrow: the day after the latest candle, from the last 30 completed days. Not tied to the active day.
   const forecast: Forecast | null = useMemo(() => {
@@ -129,64 +120,77 @@ export default function App() {
             </div>
           </div>
           <div className="header-actions">
-            <TestnetButton onOpen={() => setTestnetOpen(true)} />
+            <HeaderClock />
             <WalletButton bets={wallet.bets} start={wallet.start} onOpen={() => setWalletOpen(true)} />
           </div>
         </header>
 
-        <Controls value={ctl} onChange={update} recentCoins={recentCoins} onClearRecent={clearRecent} />
-        {state.status === 'loading' ? <SummarySkeleton /> : <Summary coin={ctl.coin} day={candles[selIdx] ?? null} />}
 
-        <EstimateLine forecast={forecast} />
-        <PredictBar
-          coin={ctl.coin}
-          live={liveCandle}
-          liveFresh={liveFresh}
-          bets={wallet.bets}
-          typical={typicalMoves}
-          onPlace={(side, target, qty) => (liveCandle ? wallet.place({ coin: ctl.coin, side, target, qty, live: liveCandle }) : 'Waiting for the live price…')}
-          onOpenHistory={() => setWalletOpen(true)}
-          onCloseBet={wallet.closeNow}
-          onSelectCoin={(c) => update({ coin: c })}
-          liveByCoin={liveByCoin}
-          costs={wallet.costs}
-          leverage={wallet.leverage}
-          onLeverage={wallet.setLeverage}
-          available={summarize(wallet.bets, wallet.start).available}
-        />
-
-        {state.status === 'loading' && <ChartSkeleton label={`Loading ${symbol} for ${monthLabel}`} />}
-        {state.status === 'future' && <Placeholder>{monthLabel} hasn’t started yet.</Placeholder>}
-        {state.status === 'error' && (
-          <Placeholder>
-            <div className="strong">Couldn’t load data</div>
-            <div>{state.message}</div>
-            {state.kind === 'invalid-symbol' ? (
-              lastGood.current !== ctl.coin && (
-                <button type="button" className="retry" onClick={() => update({ coin: lastGood.current })}>Back to {lastGood.current}</button>
-              )
-            ) : (
-              <button type="button" className="retry" onClick={retry}>Retry</button>
+        {/* Body: controls, summary and chart on the left; the order ticket on the right, the same height (stacked below 1100px). My Positions is a full-width row below. */}
+        <div className="dash-body">
+          <div className="dash-main">
+            {/* Market bar: coin picker and the active day's numbers in one card. Always rendered,
+                so the coin picker stays usable while a coin loads or fails. */}
+            <Summary
+              coin={ctl.coin}
+              day={candles[selIdx] ?? null}
+              forecast={forecast}
+              picker={<CoinPicker compact value={ctl.coin} recent={recentCoins} onSelect={(coin) => update({ coin })} onClearRecent={clearRecent} />}
+            />
+            {recent.status === 'loading' && <ChartSkeleton label={`Loading ${symbol}, last ${CHART_DAYS} days`} />}
+            {recent.status === 'error' && (
+              <Placeholder>
+                <div className="strong">Couldn’t load data</div>
+                <div>{recent.message}</div>
+                {recent.kind === 'invalid-symbol' ? (
+                  lastGood.current !== ctl.coin && (
+                    <button type="button" className="retry" onClick={() => update({ coin: lastGood.current })}>Back to {lastGood.current}</button>
+                  )
+                ) : (
+                  <button type="button" className="retry" onClick={retry}>Retry</button>
+                )}
+              </Placeholder>
             )}
-          </Placeholder>
-        )}
-        {state.status === 'ready' && candles.length === 0 && (
-          <Placeholder>
-            <div className="strong">No data for this period</div>
-            <div>{symbol} may not have been trading on Binance in {monthLabel}. Pick a later month or another coin.</div>
-          </Placeholder>
-        )}
-        {state.status === 'ready' && candles.length > 0 && (
-          <PriceChart
-            candles={candles}
-            days={daysInMonth(ctl.year, ctl.month)}
-            mode={ctl.mode}
-            showVol={ctl.showVol}
-            selIdx={selIdx}
-            onSelect={(i) => setSel((cur) => (cur === i ? cur : i))}
-            monthShort={monthShort}
-          />
-        )}
+            {recent.status === 'ready' && candles.length === 0 && (
+              <Placeholder>
+                <div className="strong">No recent data</div>
+                <div>{symbol} has no daily candles on Binance in the last {CHART_DAYS} days. Try another coin.</div>
+              </Placeholder>
+            )}
+            {recent.status === 'ready' && candles.length > 0 && (
+              <PriceChart
+                candles={candles}
+                days={CHART_DAYS}
+                mode={ctl.mode}
+                selIdx={selIdx}
+                onSelect={(i) => setSelTime(candles[i]?.openTime ?? null)}
+                modeSwitch={<ModeSwitch value={ctl.mode} onChange={(mode) => update({ mode })} />}
+              />
+            )}
+          </div>
+          <aside className="dash-side" aria-label="Order ticket and positions">
+            <PredictBar
+              coin={ctl.coin}
+              live={liveCandle}
+              liveFresh={liveFresh}
+              bets={wallet.bets}
+              typical={typicalMoves}
+              onPlace={(side, target, qty, sl) => (liveCandle ? wallet.place({ coin: ctl.coin, side, target, qty, sl, live: liveCandle }) : 'Waiting for the live price…')}
+              costs={wallet.costs}
+              leverage={wallet.leverage}
+              onLeverage={wallet.setLeverage}
+              available={summarize(wallet.bets, wallet.start).available}
+            />
+          </aside>
+        </div>
+        <MyPositions
+          bets={wallet.bets}
+          coin={ctl.coin}
+          liveByCoin={liveByCoin}
+          onCloseBet={wallet.closeNow}
+          onEditBet={wallet.editNow}
+          onSelectCoin={(c) => update({ coin: c })}
+        />
 
         {walletOpen && (
           <WalletDrawer
@@ -205,11 +209,8 @@ export default function App() {
           />
         )}
 
-        {testnetOpen && <TestnetDrawer symbol={symbol} onClose={() => setTestnetOpen(false)} />}
-
-        <footer className="footer muted small">
-          <span>Data: Binance public market data. Days are UTC (a day opens 07:00 Phnom Penh); times in your zone ({localZoneLabel()}). Virtual money; not trading advice.</span>
-          <span className="mono">GET /api/v3/klines?symbol={symbol}&amp;interval=1d</span>
+        <footer className="footer">
+          <span>Created by <strong className="footer-name">dona.dev</strong></span>
         </footer>
       </div>
     </div>

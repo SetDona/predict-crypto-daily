@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { costsAt, DEFAULT_START, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice } from '../lib/bets';
+import { DEFAULT_START, costsAt, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice } from '../lib/bets';
 import { fmtBalance, fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty, fmtUsd, formatMoney } from '../lib/format';
 import { formatDayUTC } from '../lib/dates';
 import { GREEN, RED } from '../lib/colors';
 import { StatusBadge } from './StatusBadge';
 import { CloseBetButton } from './CloseBetButton';
-import { CostLine, pctRate } from './PredictBar';
+import { CostLine, pctRate, REASON } from './Positions';
 
 const tone = (v: number) => (v > 0 ? GREEN : v < 0 ? RED : undefined);
 
@@ -137,19 +137,19 @@ export function WalletDrawer(props: {
             {open.map((b) => {
               const lp = liveByCoin[b.coin];
               const sameDay = lp && lp.candle.openTime === b.dayOpen ? lp : null;
-              const c = sameDay ? costsAt(b, sameDay.candle.close, Date.now()) : null;
+              const c = sameDay ? costsAt(b, sameDay.candle.close, Date.now()) : null; // ≈ if closed now
               const now = c?.net ?? null;
               return (
                 <li key={b.id} className="bet-row">
                   <div className="bet-main">
-                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'High +' : 'Low −'}{b.target}</span>
+                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'Buy' : 'Sell'}{b.target ? ` · TP ${b.side === 'high' ? '+' : '−'}${b.target}` : ''}</span>
                     <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)}){b.leverage ? ` · ${b.leverage}×` : ''}</span> <StatusBadge b={b} />
                   </div>
                   <div className="bet-sub muted mono">
-                    {b.leverage ? `margin ${fmtBalance(b.margin ?? 0)} · liq ${b.liqPrice ? fmtPrice(b.liqPrice) : 'none'} · ` : ''}entry {fmtPrice(b.entry)} → target {fmtPrice(targetPrice(b))} · placed {fmtLocalDateTime(b.placedAt)} · settles {fmtLocalDateTime(b.dayClose + 1)}
+                    {b.leverage ? `margin ${fmtBalance(b.margin ?? 0)} · liq ${b.liqPrice ? fmtPrice(b.liqPrice) : 'none'} · ` : ''}entry {fmtPrice(b.entry)}{b.target ? ` · TP ${fmtPrice(targetPrice(b)!)}` : ''}{b.sl ? ` · SL ${fmtPrice(stopPrice(b)!)}` : ''} · placed {fmtLocalDateTime(b.placedAt)} · settles {fmtLocalDateTime(b.dayClose + 1)}
                   </div>
                   <div className="bet-pnl mono">
-                    {now != null ? <>now <span style={{ color: tone(now) }}>{fmtMoneyDiff(now, 100)}</span></> : <span className="muted">checking…</span>}
+                    {now != null ? <>now <span style={{ color: tone(now) }}>≈ {fmtMoneyDiff(now, 100)}</span></> : <span className="muted">checking…</span>}
                     {c && b.rates && <CostLine fees={c.fees} funding={c.funding} />}
                   </div>
                   <div className="bet-actions">
@@ -170,12 +170,12 @@ export function WalletDrawer(props: {
                 <li key={b.id} className="bet-row">
                   <div className="bet-main">
                     <span className="muted">{formatDayUTC(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), false)}</span>{' '}
-                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'High +' : 'Low −'}{b.target}</span>
+                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'Buy' : 'Sell'}{b.target ? ` · TP ${b.side === 'high' ? '+' : '−'}${b.target}` : ''}</span>
                     <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)})</span> <StatusBadge b={b} />
                   </div>
                   <div className="bet-sub muted mono">
                     {fmtPrice(b.entry)} → {fmtPrice(b.exitPrice ?? b.entry)} · placed {fmtLocalDateTime(b.placedAt)} · closed{' '}
-                    {fmtLocalDateTime(b.settledAt ?? 0)} ({b.reason === 'target' ? 'target hit' : b.reason === 'manual' ? 'closed by you' : b.reason === 'liquidated' ? 'liquidated' : 'day close'})
+                    {fmtLocalDateTime(b.settledAt ?? 0)} ({REASON[b.reason ?? 'close']})
                   </div>
                   <div className="bet-pnl mono">
                     <span style={{ color: tone(b.pnl ?? 0) }}>{fmtMoneyDiff(b.pnl ?? 0, 100)}</span>

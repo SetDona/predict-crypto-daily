@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMinutes, applyTick, costsAt, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
+import { applyMinutes, applyTick, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
 import type { Candle } from './types';
 
 const MIN = 60_000;
@@ -309,5 +309,125 @@ describe('leverage (isolated margin)', () => {
     const b = ok(lev('high', 50, 1, 10));
     expect(parseBets(JSON.stringify([b]))).toHaveLength(1);
     expect(parseBets(JSON.stringify([{ ...b, leverage: 1000 }]))).toEqual([]);
+  });
+});
+
+describe('open result so far', () => {
+  it('counts the opening fee and funding, not the closing fee', () => {
+    const b = createBet({ coin: 'ETH', side: 'high', target: 30, qty: 1, live: liveCandle(2703.07, 2710, 2690), now: placedAt, rates: FUTURES_RATES }, []);
+    if ('error' in b) throw new Error(b.error);
+    const c = openResultAt(b, 2703.08, placedAt + MIN);
+    expect(c.gross).toBeCloseTo(0.01, 8);
+    expect(c.fees).toBeCloseTo(2703.07 * 0.0005, 8);
+    expect(c.net).toBeCloseTo(0.01 - 2703.07 * 0.0005, 8); // ≈ −1.34, not −2.69
+    expect(costsAt(b, 2703.08, placedAt + MIN).net).toBeCloseTo(c.net - 2703.08 * 0.0005, 8); // closing now
+  });
+});
+
+describe('stop-loss (SL) and editing TP/SL', () => {
+  const R = { taker: 0.0005, maker: 0.0002, funding: 0.0001 };
+  const mk = (side: 'high' | 'low', target: number, sl?: number, leverage?: number) =>
+    createBet({ coin: 'ETH', side, target, sl, qty: 1, live: liveCandle(2015, 2015, 1990), now: placedAt, rates: R, leverage, available: 1e6 }, []);
+  const ok = (b: ReturnType<typeof mk>) => { if ('error' in b) throw new Error(b.error); return b; };
+  const next = Math.floor(placedAt / MIN) * MIN + MIN;
+
+  it('stops a High at entry − SL, with a taker exit fee', () => {
+    const b = ok(mk('high', 50, 20));
+    expect(stopPrice(b)).toBe(1995);
+    const out = applyMinutes(b, [minute(next, 2010, 1990, 1992)], placedAt + 3 * MIN);
+    // fees = 2015 × 0.05% + 1995 × 0.05% = 2.005
+    expect(out).toMatchObject({ reason: 'stop', exitPrice: 1995, gross: -20, fees: 2.01, pnl: -22 }); // −22.005 rounds to −22.00
+  });
+
+  it('stops a Low at entry + SL; live ticks count only new extremes', () => {
+    const b = ok(mk('low', 50, 10));
+    expect(applyTick(b, liveCandle(2020, 2015, 1990), placedAt + MIN).status).toBe('open');
+    expect(applyTick(b, liveCandle(2026, 2026, 1990), placedAt + MIN)).toMatchObject({ reason: 'stop', exitPrice: 2025 });
+  });
+
+  it('a minute touching both TP and SL counts as the SL (worse case)', () => {
+    const b = ok(mk('high', 10, 10));
+    expect(applyMinutes(b, [minute(next, 2030, 2000, 2010)], placedAt + 3 * MIN).reason).toBe('stop');
+  });
+
+  it('rejects an SL past the liquidation price, or on the wrong side', () => {
+    expect(mk('high', 50, 300, 10)).toHaveProperty('error', expect.stringMatching(/liquidation/)); // liq ≈ 1,822.6
+    expect(ok(mk('high', 50, 150, 10)).sl).toBe(150);
+    expect(mk('high', 50, 0)).toHaveProperty('error');
+    expect(mk('high', 50, 3000)).toHaveProperty('error');
+  });
+
+  it('edits TP/SL from the current price on, without counting older extremes', () => {
+    let b = ok(mk('high', 50));
+    b = applyTick(b, liveCandle(2040, 2045, 1990), placedAt + MIN); // went up to 2,045, back to 2,040
+    const live = liveCandle(2030, 2045, 1990);
+    // TP +20 → 2,035: below the price now? No, 2,035 > 2,030, allowed; the old 2,045 high must not trigger it.
+    const e = editTpSl(b, 20, 15, live, placedAt + 2 * MIN);
+    if ('error' in e) throw new Error(e.error);
+    expect(e).toMatchObject({ target: 20, sl: 15, maxSince: 2030, dayHighAtEntry: 2045 });
+    expect(applyTick(e, liveCandle(2031, 2045, 1990), placedAt + 3 * MIN).status).toBe('open');
+    expect(applyTick(e, liveCandle(2036, 2045, 1990), placedAt + 3 * MIN).reason).toBe('target');
+    // Removing the SL
+    const noSl = editTpSl(e, 20, undefined, live, placedAt + 2 * MIN);
+    expect('error' in noSl ? noSl.error : noSl.sl).toBeUndefined();
+  });
+
+  it('refuses levels the price has already passed', () => {
+    const b = ok(mk('high', 50, 20));
+    expect(editTpSl(b, 10, 20, liveCandle(2030, 2030, 1990), placedAt + MIN)).toHaveProperty('error', expect.stringMatching(/TP/)); // TP 2,025 < 2,030
+    expect(editTpSl(b, 50, 5, liveCandle(2005, 2015, 1990), placedAt + MIN)).toHaveProperty('error', expect.stringMatching(/SL/)); // SL 2,010 > 2,005
+    expect(editTpSl({ ...b, status: 'settled' }, 50, 20, liveCandle(2015), placedAt + MIN)).toHaveProperty('error');
+  });
+
+  it('keeps the SL through storage and drops a bad one', () => {
+    const b = ok(mk('high', 50, 20));
+    expect(parseBets(JSON.stringify([b]))[0].sl).toBe(20);
+    expect(parseBets(JSON.stringify([{ ...b, sl: -1 }]))).toEqual([]);
+  });
+});
+
+describe('TP and SL both optional (only the amount is required)', () => {
+  const mk = (target?: number, sl?: number) =>
+    createBet({ coin: 'ETH', side: 'high', target, sl, qty: 1, live: liveCandle(2015, 2015, 1990), now: placedAt }, []);
+  const next = Math.floor(placedAt / MIN) * MIN + MIN;
+
+  it('creates a position without TP or SL that runs to the day close', () => {
+    const b = mk();
+    if ('error' in b) throw new Error(b.error);
+    expect(b.target).toBeUndefined();
+    expect(targetPrice(b)).toBeNull();
+    expect(applyMinutes(b, [minute(next, 3000, 2010, 2900)], placedAt + 3 * MIN).status).toBe('open');
+    const mins: Candle[] = [];
+    for (let t = next; t < dayOpen + DAY; t += MIN) mins.push(minute(t, 2100, 1900, 2050));
+    expect(applyMinutes(b, mins, dayOpen + DAY + MIN)).toMatchObject({ reason: 'close', pnl: 35 });
+  });
+
+  it('still requires a positive amount, and rejects a zero or negative TP', () => {
+    expect(createBet({ coin: 'ETH', side: 'high', qty: 0, live: liveCandle(2015), now: placedAt }, [])).toHaveProperty('error');
+    expect(mk(0)).toHaveProperty('error');
+    expect(mk(-5)).toHaveProperty('error');
+  });
+
+  it('an SL alone works', () => {
+    const b = mk(undefined, 10);
+    if ('error' in b) throw new Error(b.error);
+    expect(applyMinutes(b, [minute(next, 2016, 2000, 2004)], placedAt + 3 * MIN)).toMatchObject({ reason: 'stop', exitPrice: 2005 });
+  });
+
+  it('editing can add or remove the TP', () => {
+    const b = mk(50);
+    if ('error' in b) throw new Error(b.error);
+    const removed = editTpSl(b, undefined, undefined, liveCandle(2020, 2020, 1990), placedAt + MIN);
+    if ('error' in removed) throw new Error(removed.error);
+    expect(removed.target).toBeUndefined();
+    const added = editTpSl(removed, 30, undefined, liveCandle(2020, 2020, 1990), placedAt + MIN);
+    expect('error' in added ? added.error : added.target).toBe(30);
+  });
+
+  it('stored positions without a TP load; a bad TP is dropped', () => {
+    const b = mk();
+    if ('error' in b) throw new Error(b.error);
+    expect(parseBets(JSON.stringify([b]))).toHaveLength(1);
+    expect(parseBets(JSON.stringify([{ ...b, target: 0 }]))).toEqual([]);
   });
 });

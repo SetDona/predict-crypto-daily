@@ -16,29 +16,6 @@ In development, requests to `/binance/...` are proxied to `https://data-api.bina
 (see `vite.config.ts`), so you don't run into CORS problems. For a production build, set
 `VITE_BINANCE_BASE=https://data-api.binance.vision` (see `.env.example`) or put your own proxy in front.
 
-## Binance Spot Testnet (optional, read-only)
-
-The **Testnet** button in the header shows your [Spot Testnet](https://testnet.binance.vision) demo account:
-balances (valued in USDT at testnet prices), fees, whether trading is allowed, and recent orders for the pair on
-screen. It is read-only: only GET requests are exposed, so it can't place or cancel orders.
-
-1. Log in to testnet.binance.vision and generate an HMAC API key.
-2. Put it in `.env.local` (gitignored). No `VITE_` prefix, so it never reaches the browser:
-
-   ```bash
-   BINANCE_TESTNET_KEY=...
-   BINANCE_TESTNET_SECRET=...
-   ```
-
-3. Restart `npm run dev`.
-
-The browser calls `/testnet/status`, `/testnet/account` and `/testnet/orders?symbol=ETHUSDT` on the dev server;
-`server/testnet.ts` signs the request (HMAC-SHA256) and forwards it to the testnet. It works **only with
-`npm run dev`**; a production build has no server, so the panel says so.
-
-Keep in mind: the testnet is a separate market, so its prices don't match the real ones (or the chart and
-the wallet); test funds have no value; and the testnet is reset about once a month, which can delete your key.
-
 ## How it works
 
 | Area | File |
@@ -47,9 +24,10 @@ the wallet); test funds have no value; and the testnet is reset about once a mon
 | UTC month ranges, leap years, "today" in UTC | `src/lib/dates.ts` |
 | Forecast and backtest | `src/lib/forecast.ts` |
 | Chart (Candles / Line / Area, labels, volume) | `src/components/PriceChart.tsx` |
-| Tomorrow's estimate line | `src/components/EstimateLine.tsx` |
-| Testnet signing proxy (dev server only) | `server/testnet.ts` |
-| Testnet panel | `src/components/Testnet.tsx`, `src/hooks/useTestnet.ts`, `src/api/testnet.ts` |
+| Tomorrow's estimate (in the High / Low tiles) | `src/components/Summary.tsx` |
+| Positions (list / grid, TP/SL editor, calculations) | `src/components/Positions.tsx` |
+| Order History page | `src/components/OrderHistory.tsx` |
+| Header clocks (local, Binance UTC, day close) | `src/components/HeaderClock.tsx`, `src/hooks/useClock.ts` |
 
 **One request per coin and month** for the chart and tiles: the month, about 62 days before it, and the day
 after it. Past months are cached for the session; the current month is
@@ -58,7 +36,7 @@ always re-fetched.
 **Label rule.** `High − open` and `Low − open`, always using the same day's open, so High is never negative and Low
 never positive. Decimals depend on the price: ≥1000 → 0, ≥10 → 1, ≥1 → 2, otherwise 4.
 
-**Tomorrow's estimate.** One line under the summary, always for **tomorrow** whichever month or day you're
+**Tomorrow's estimate.** At the bottom of the *High Price* and *Low Price* tiles (labelled with tomorrow's date), always for **tomorrow** whichever month or day you're
 viewing: `High +36 ~ +63 · Low −30 ~ −68`, where each range is *typical ~ stretch*: the median and 80th
 percentile of `(high − open)/open` and `(open − low)/open` over the last 30 completed days, applied to
 tomorrow's estimated open (today's live price). It uses the coin's own last ~62 daily candles up to today
@@ -83,14 +61,22 @@ day of the extreme: 24 hourly candles → the hour → 60 one-minute candles →
 high or low, the lookup waits for the live value to hold for 4 s before asking again.
 
 **Prediction wallet (virtual money).** Under the estimate, *Predict today* places a bet on the coin on screen:
-pick **High** or **Low**, a target distance and an amount **in coins** (e.g. 0.5 ETH). The entry is the live price
+pick **Buy** or **Sell**, an amount **in coins** (e.g. 0.5 ETH). The entry is the live price
 at that moment.
-- High +T wins `T × amount` as soon as the price reaches `entry + T`; if it never does, it settles at the day's close
-  with `(close − entry) × amount` (can be negative). Low mirrors it. No stop-loss.
+- **Buy** (long) / **Sell** (short). Only the **amount** is required; TP and SL are optional.
+- **TP** (take-profit, optional distance): a Buy with TP +T closes at `entry + T` and wins `T × amount`; a Sell mirrors
+  it. Without a TP/SL hit, a position settles at the day's close with `(close − entry) × amount` for a Buy (can be
+  negative), or earlier when you close it.
+- **SL** (stop-loss, optional distance): a Buy stops out at `entry − SL`, a Sell at `entry + SL`, as a market order
+  (taker fee). The SL must be on the losing side of the price and before the liquidation price, or the form refuses it.
+  If one minute touches several levels, the worse one counts (SL, then liquidation, then TP).
+- **Edit TP/SL** on an open position (pencil next to TP / SL): the app first catches up on the minutes since the last
+  check, then applies the new levels to prices from that moment on (earlier highs/lows don't trigger them). Levels the
+  price has already passed are refused, like on Binance.
 - **Close early:** each open prediction has a *Close* button (with a confirm showing the price and result). It first
   checks the minutes since the last check, so a target that was already reached still wins at the target; otherwise it
   settles at the live price (coin on screen) or Binance's latest one-minute close (other coins).
-- **Futures costs** (on by default; *Futures costs* in the wallet drawer): a High is a long and a Low a short, as on
+- **Futures costs** (on by default; *Futures costs* in the wallet drawer): a Buy is a long and a Sell a short, as on
   Binance USDⓈ-M Futures. Fees are charged on `price × amount`: taker (0.05%) to open, maker (0.02%) when the target
   fills (a limit take-profit), taker when it ends at the day close or you close it. Funding is charged at 00:00,
   08:00 and 16:00 UTC while a bet is open, on `entry × amount` at a fixed rate (default 0.01% per 8 h): longs pay,
@@ -98,12 +84,13 @@ at that moment.
   estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
   Settings are in `localStorage` (`pcd.costs.v1`). Bets placed before this feature have no costs.
 - Status: **Betting** while open; once settled **Win** or **Lose** by the money result after costs (a close above the
-  entry on a High is a win even without reaching the target, as long as it covers the fees).
-- One **open** High and one open Low per coin at a time: while a bet is running that side is locked ("High · open",
+  entry on a Buy is a win even without a TP, as long as it covers the fees).
+- One **open** Buy and one open Sell per coin at a time: while a position is running that side is locked ("open on ETH",
   also across browser tabs, which stay in sync). Once it ends (target hit, day close, or closed by you) you can place
   a new one the same day; every bet keeps its own result. Placing is disabled unless the live price is fresh.
-- *Your predictions*, under the form, lists every open prediction (all coins, with progress toward the target and
-  the live result for the coin on screen) plus today's settled ones; *Full history* opens the wallet drawer.
+- *My Positions*, under the form, lists every open position (all coins) plus today's closed ones, as a **list**
+  (table) or a **grid** (one card per position); the choice is remembered (`pcd.positionsView.v1`, grid by default).
+  *Order History* opens the history page.
 - Live results for every coin you have an open prediction on: besides the coin on screen, one combined stream
   (`/stream?streams=btcusdt@kline_1d/…`) follows all other coins with open predictions, so *now* results, *Close* at
   the live price and instant target hits work whichever coin you're viewing.
@@ -122,11 +109,12 @@ at that moment.
   `short = entry × (1 + 1/L) ÷ (1 + MMR)` with MMR 0.5%. Reaching it ends the bet as *liquidated* and the whole margin
   plus the opening fee is lost. Simplifications: one MMR for every coin and size, last price instead of mark price,
   and a one-minute candle that touches both the target and the liquidation price counts as liquidated.
-- The predictions table has **Fee open** (taker on entry × amount), **Fee close** (shown once the bet closes: maker on a
-  target fill, taker at the day close or when you close it, none when liquidated; while open it shows "—" and the
-  hover says what it would be). Hover a fee for the calculation (price × amount × rate) and the total and a **Funding** column (received + or paid − so far; hover an open bet for
-  the next funding time and amount). Data lives in `localStorage`
-  (`pcd.bets.v1`), so clearing site data erases it: export a backup.
+- Each position shows **Fee open** (taker on entry × amount), **Fee close** (shown once it closes: maker on a TP fill,
+  taker at an SL, the day close or when you close it, none when liquidated), **Funding** (received + or paid − so far),
+  **Price move** ((exit − entry) × amount, signed by side; the margin lost when liquidated) and **Total** (price move −
+  fees ± funding). While a position is open, Fee close and Total are **estimates marked ≈**: what closing now at the
+  taker rate would give. Hover any of them for the calculation; the Funding hover has a live countdown to the next funding.
+- Data lives in `localStorage` (`pcd.bets.v1`), so clearing site data erases it: export a backup.
 
 **Coin picker.** It lists popular coins, and you can type any symbol (`wif`, `WIFUSDT` and `wif/usdt` all work);
 it's always paired with USDT. A typed coin is saved to *Recent* (`localStorage` key `pcd.recentCoins.v1`,
@@ -142,3 +130,14 @@ This shows how far the price may move, not which way. It's not trading advice.
 ## Times
 
 Binance daily candles open at 00:00 UTC, which is 07:00 in Phnom Penh (UTC+7). Days and chart dates are UTC; the High/Low times are shown in your own time zone.
+
+## Pages and header
+
+- **Dashboard** (`#/`) and **Order History** (`#/history`): menu in the header. Each page has its own address, so
+  Order History can be bookmarked or opened in a new browser tab. Order History lists every closed position (list or
+  grid) with filters (coin, side, result, how it ended, period) and totals (win rate, net result, fees, funding,
+  best/worst).
+- **Clocks**: your local time, Binance time (UTC, synced with `GET /api/v3/time` every 10 minutes; marked `*` until
+  the first sync) and a countdown to the UTC day close, when daily candles close and open positions settle.
+- **Order ticket**: Buy (long) / Sell (short) buttons, then optional TP and SL, amount and leverage, *Create Order*, and a summary of
+  value, margin, liquidation price, opening fee, win at TP, loss at SL, funding per 8 h and available balance.

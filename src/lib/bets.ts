@@ -1,15 +1,15 @@
 import type { Candle, CoinId } from './types';
 
 /**
- * A daily prediction ("bet") with a take-profit target and no stop:
+ * A daily position ("bet"). In the UI side 'high' is **Buy** (long) and 'low' is **Sell** (short).
  *
- * - High +T: entry E = live price when placed. If the price reaches E + T before the day closes, the bet ends at
- *   the target and wins T. Otherwise it settles at the day's close C: result (C − E), or earlier at the current
- *   price if you close it yourself.
- * - Low  −T: mirror image. Reaching E − T wins T; otherwise the result is (E − C).
+ * - Buy: entry E = live price when placed. With a TP of +T, reaching E + T before the day closes ends it at the TP
+ *   (wins T per coin). With an SL of S, reaching E − S ends it at the SL. TP and SL are both optional. Otherwise it
+ *   settles at the day's close C: result (C − E), or earlier at the current price if you close it yourself.
+ * - Sell: mirror image (TP at E − T, SL at E + S, result E − C).
  *
- * The amount is in coins (qty): 1 ETH on a High +50 wins $50; 0.5 ETH wins $25. `amount` keeps the $ value at entry.
- * One open High and one open Low per coin at a time; after a bet ends you can place a new one.
+ * The amount is in coins (qty): 1 ETH on a Buy with TP +50 wins $50 at the TP; 0.5 ETH wins $25. `amount` keeps the $ value at entry.
+ * One open Buy and one open Sell per coin at a time; after a bet ends you can place a new one.
  * Virtual money only. The wallet starts from a balance you choose (default $1,000; see `WalletStart`) and adds every
  * settled result.
  *
@@ -22,7 +22,7 @@ import type { Candle, CoinId } from './types';
  * Simplifications: one MMR for every coin and size (real tiers vary), last price instead of mark price, and if a
  * one-minute candle touches both the target and the liquidation price, liquidation counts (the order is unknown).
  *
- * Futures-style costs (when the bet was placed with `rates`): a High is a long and a Low is a short.
+ * Futures-style costs (when the bet was placed with `rates`): a Buy is a long and a Sell is a short.
  * - Fees: taker to open (market order); maker when the target fills (a resting limit take-profit); taker when it
  *   ends at the day close or you close it (market order). Each fee = price × qty × rate.
  * - Funding: at 00:00, 08:00 and 16:00 UTC while the bet is open, notional (entry × qty) × rate. With a positive
@@ -30,8 +30,11 @@ import type { Candle, CoinId } from './types';
  * The result (`pnl`) is net of both, and decides Win/Lose. Bets placed before costs existed have no `rates`.
  */
 export type BetSide = 'high' | 'low';
-/** target = reached the target, close = day ended, manual = you closed it early, liquidated = margin wiped out. */
-export type BetEnd = 'target' | 'close' | 'manual' | 'liquidated';
+/**
+ * target = take-profit reached, stop = stop-loss reached, close = day ended, manual = you closed it early,
+ * liquidated = margin wiped out.
+ */
+export type BetEnd = 'target' | 'stop' | 'close' | 'manual' | 'liquidated';
 
 /** Cost rates as fractions (0.0005 = 0.05%). `funding` is per 8-hour period. */
 export interface CostRates {
@@ -60,8 +63,10 @@ export interface Bet {
   id: string;
   coin: CoinId;
   side: BetSide;
-  /** Target distance in price units (always > 0), e.g. 50 for "High +50". */
-  target: number;
+  /** Optional take-profit (TP) distance in price units (> 0), e.g. 50: a Buy takes profit at entry + 50. */
+  target?: number;
+  /** Optional stop-loss (SL) distance (> 0), e.g. 20: a Buy stops out at entry − 20, a Sell at entry + 20. */
+  sl?: number;
   /** Value of the position in USD at entry (qty × entry), for display. */
   amount: number;
   entry: number;
@@ -70,10 +75,10 @@ export interface Bet {
   /** The UTC day the bet belongs to (its candle open/close times). */
   dayOpen: number;
   dayClose: number;
-  /** Day high/low at the moment of placing, to tell new extremes from old ones in live ticks. */
+  /** Day high/low at the moment of placing (or of the last TP/SL edit), to tell new extremes from old ones in live ticks. */
   dayHighAtEntry: number;
   dayLowAtEntry: number;
-  /** Most extreme prices seen since placing (for display and hit checks). */
+  /** Most extreme prices seen since placing or the last TP/SL edit (for hit checks). */
   maxSince: number;
   minSince: number;
   /** Start of the next one-minute candle still to check via REST. */
@@ -105,8 +110,9 @@ export interface LivePrice {
   fresh: boolean;
 }
 
-export const targetPrice = (b: Pick<Bet, 'side' | 'entry' | 'target'>) =>
-  b.side === 'high' ? b.entry + b.target : b.entry - b.target;
+/** Take-profit price, or null when the position has no TP. */
+export const targetPrice = (b: Pick<Bet, 'side' | 'entry' | 'target'>): number | null =>
+  b.target ? (b.side === 'high' ? b.entry + b.target : b.entry - b.target) : null;
 
 /** Profit/loss for leaving the bet at `price` (used for settlement and for the live "if it closed now" figure). */
 export function pnlAt(b: Pick<Bet, 'side' | 'entry' | 'qty'>, price: number): number {
@@ -143,6 +149,16 @@ export function costsAt(b: Bet, price: number, at: number, exit: 'maker' | 'take
 
 export const openFeeOf = (b: Pick<Bet, 'qty' | 'entry' | 'rates'>) => (b.rates ? b.qty * b.entry * b.rates.taker : 0);
 
+/**
+ * An open bet's result so far: the price move minus what has actually been charged (the opening fee, and funding
+ * so far). The closing fee isn't included, because it's only charged when the bet closes.
+ */
+export function openResultAt(b: Bet, price: number, at: number): Costs {
+  const c = costsAt(b, price, at);
+  const fees = openFeeOf(b);
+  return { gross: c.gross, fees, funding: c.funding, net: c.gross - fees + c.funding };
+}
+
 function settle(b: Bet, exitPrice: number, at: number, reason: Exclude<BetEnd, 'liquidated'>): Bet {
   const c = costsAt(b, exitPrice, at, reason === 'target' ? 'maker' : 'taker');
   const breakdown = b.rates ? { gross: round2(c.gross), fees: round2(c.fees), funding: round2(c.funding) } : {};
@@ -158,6 +174,41 @@ function liquidate(b: Bet, at: number): Bet {
   return { ...b, status: 'settled', exitPrice: b.liqPrice, settledAt: at, reason: 'liquidated', pnl: round2(-margin - fees + funding), ...breakdown };
 }
 
+/** Stop-loss price: a Buy stops out below the entry, a Sell above it. */
+export const stopPrice = (b: Pick<Bet, 'side' | 'entry' | 'sl'>): number | null =>
+  b.sl ? (b.side === 'high' ? b.entry - b.sl : b.entry + b.sl) : null;
+
+/** Did prices between `low` and `high` reach the bet's stop-loss? */
+function slHit(b: Bet, low: number, high: number): boolean {
+  const sp = stopPrice(b);
+  if (sp == null) return false;
+  return b.side === 'high' ? low <= sp : high >= sp;
+}
+
+/**
+ * Check a TP/SL pair for a position at `entry`, given the current price: the TP must still be ahead of the
+ * price and the SL behind it, and the SL must trigger before the liquidation price. Returns an error or null.
+ */
+export function checkTpSl(side: BetSide, entry: number, target: number | undefined, sl: number | undefined, price: number, liqPrice?: number): string | null {
+  if (target !== undefined) {
+    if (!(target > 0)) return 'Enter a TP above 0, or leave it empty for none.';
+    const tp = side === 'high' ? entry + target : entry - target;
+    if (side === 'low' && tp <= 0) return 'A Sell TP can’t be at or below $0.';
+    if (side === 'high' ? tp <= price : tp >= price) return `TP ${fmtP(tp)} is already ${side === 'high' ? 'below' : 'above'} the price now (${fmtP(price)}); it would close at once.`;
+  }
+  if (sl === undefined) return null;
+  if (!(sl > 0)) return 'Enter an SL above 0, or leave it empty for none.';
+  const sp = side === 'high' ? entry - sl : entry + sl;
+  if (side === 'high' && sp <= 0) return 'A Buy SL can’t be at or below $0.';
+  if (side === 'high' ? sp >= price : sp <= price) return `SL ${fmtP(sp)} is already ${side === 'high' ? 'above' : 'below'} the price now (${fmtP(price)}); it would close at once.`;
+  if (liqPrice && (side === 'high' ? sp <= liqPrice : sp >= liqPrice)) {
+    return `SL ${fmtP(sp)} is past the liquidation price ${fmtP(liqPrice)}, so liquidation would hit first. Use a smaller SL or less leverage.`;
+  }
+  return null;
+}
+
+const fmtP = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: v >= 1 ? 2 : 8 });
+
 /** Did prices between `low` and `high` reach the bet's liquidation price? */
 function liqHit(b: Bet, low: number, high: number): boolean {
   if (!b.liqPrice) return false;
@@ -170,7 +221,10 @@ const usd = (v: number) => '$' + v.toLocaleString('en-US', { minimumFractionDigi
 export interface NewBetInput {
   coin: CoinId;
   side: BetSide;
-  target: number;
+  /** Optional take-profit distance. */
+  target?: number;
+  /** Optional stop-loss distance. */
+  sl?: number;
   /** Amount in coins, e.g. 1 for 1 ETH. */
   qty: number;
   /** Today's live candle for the coin (its close is the live price). */
@@ -188,18 +242,20 @@ export interface NewBetInput {
 export function createBet(input: NewBetInput, existing: Bet[]): Bet | { error: string } {
   const now = input.now ?? Date.now();
   const { live } = input;
-  if (!(input.target > 0)) return { error: 'Enter a target above 0.' };
   if (!(input.qty > 0)) return { error: `Enter an amount of ${input.coin} above 0.` };
   if (!live.live || now > live.closeTime) return { error: 'Today’s candle has closed; wait for the new day.' };
-  if (input.side === 'low' && input.target >= live.close) return { error: 'A Low target can’t be below $0.' };
+
   // One OPEN bet per coin and side at a time; once it ends (target, close, or closed by you) you can bet again.
   // An open bet from a day that has already ended is only waiting to be settled, so it doesn't block.
   const dup = existing.find((b) => b.coin === input.coin && b.side === input.side && b.status === 'open' && b.dayClose >= now);
-  if (dup) return { error: `You already have an open ${input.side === 'high' ? 'High' : 'Low'} on ${input.coin}. Close it or wait for it to end.` };
+  if (dup) return { error: `You already have an open ${input.side === 'high' ? 'Buy' : 'Sell'} on ${input.coin}. Close it or wait for it to end.` };
   const entry = live.close;
   const L = input.leverage;
   if (L !== undefined && !(Number.isInteger(L) && L >= 1 && L <= MAX_LEVERAGE)) return { error: `Leverage must be 1× to ${MAX_LEVERAGE}×.` };
   const margin = L ? round2((input.qty * entry) / L) : undefined;
+  const liq = L ? liquidationPrice(input.side, entry, L) : undefined;
+  const tpSlError = checkTpSl(input.side, entry, input.target, input.sl, entry, liq);
+  if (tpSlError) return { error: tpSlError };
   if (margin !== undefined && input.available !== undefined) {
     const fee = input.rates ? input.qty * entry * input.rates.taker : 0;
     if (margin + fee > input.available + 1e-9) {
@@ -210,7 +266,8 @@ export function createBet(input: NewBetInput, existing: Bet[]): Bet | { error: s
     id: `${input.coin}-${input.side}-${live.openTime}-${now}`,
     coin: input.coin,
     side: input.side,
-    target: input.target,
+    ...(input.target ? { target: input.target } : {}),
+    ...(input.sl ? { sl: input.sl } : {}),
     amount: round2(input.qty * entry),
     entry,
     qty: input.qty,
@@ -225,7 +282,7 @@ export function createBet(input: NewBetInput, existing: Bet[]): Bet | { error: s
     checkedUntil: Math.floor(now / MIN) * MIN + MIN,
     status: 'open',
     ...(input.rates ? { rates: { ...input.rates } } : {}),
-    ...(L ? { leverage: L, margin, liqPrice: liquidationPrice(input.side, entry, L) } : {}),
+    ...(L ? { leverage: L, margin, liqPrice: liq } : {}),
   };
 }
 
@@ -238,10 +295,12 @@ export function applyTick(b: Bet, tick: Candle, now: number = Date.now()): Bet {
   const maxSince = Math.max(b.maxSince, tick.close, tick.high > b.dayHighAtEntry ? tick.high : -Infinity);
   const minSince = Math.min(b.minSince, tick.close, tick.low < b.dayLowAtEntry ? tick.low : Infinity);
   const next = maxSince === b.maxSince && minSince === b.minSince ? b : { ...b, maxSince, minSince };
+  // The SL sits between the entry and the liquidation price, so it's reached first.
+  if (slHit(b, minSince, maxSince)) return settle(next, stopPrice(b)!, now, 'stop');
   if (liqHit(b, minSince, maxSince)) return liquidate(next, now);
   const tp = targetPrice(b);
-  if (b.side === 'high' && maxSince >= tp) return settle(next, tp, now, 'target');
-  if (b.side === 'low' && minSince <= tp) return settle(next, tp, now, 'target');
+  if (tp != null && b.side === 'high' && maxSince >= tp) return settle(next, tp, now, 'target');
+  if (tp != null && b.side === 'low' && minSince <= tp) return settle(next, tp, now, 'target');
   // The closing tick: Binance marks the daily candle closed (live === false).
   if (!tick.live) return settle(next, tick.close, tick.closeTime, 'close');
   return next;
@@ -261,10 +320,11 @@ export function applyMinutes(b: Bet, minutes: Candle[], now: number = Date.now()
     const maxSince = Math.max(cur.maxSince, m.high);
     const minSince = Math.min(cur.minSince, m.low);
     cur = { ...cur, maxSince, minSince };
-    // Both in one minute: the order is unknown, so liquidation (the worse case) wins.
+    // Several levels in one minute: the order is unknown, so the worse case wins (SL, then liquidation, then TP).
+    if (slHit(b, m.low, m.high)) return settle(cur, stopPrice(b)!, m.openTime, 'stop');
     if (liqHit(b, m.low, m.high)) return liquidate(cur, m.openTime);
-    if (b.side === 'high' && m.high >= tp) return settle(cur, tp, m.openTime, 'target');
-    if (b.side === 'low' && m.low <= tp) return settle(cur, tp, m.openTime, 'target');
+    if (tp != null && b.side === 'high' && m.high >= tp) return settle(cur, tp, m.openTime, 'target');
+    if (tp != null && b.side === 'low' && m.low <= tp) return settle(cur, tp, m.openTime, 'target');
     // Only finished minutes move the bookmark; the forming one is re-checked next time.
     if (m.closeTime < now) {
       cur = { ...cur, checkedUntil: m.closeTime + 1 };
@@ -273,6 +333,29 @@ export function applyMinutes(b: Bet, minutes: Candle[], now: number = Date.now()
   }
   if (cur.checkedUntil > b.dayClose && lastClose != null) return settle(cur, lastClose, b.dayClose, 'close');
   return cur;
+}
+
+/**
+ * Change the TP and SL of an open bet, like editing a position's TP/SL on Binance. `live` is the coin's live daily
+ * candle. Call it only after checking the minutes up to now with `applyMinutes`. From now on only new prices count:
+ * the extremes and the one-minute bookmark restart from this moment.
+ */
+export function editTpSl(b: Bet, target: number | undefined, sl: number | undefined, live: Candle, now: number = Date.now()): Bet | { error: string } {
+  if (b.status !== 'open') return { error: 'This position has already closed.' };
+  if (live.openTime !== b.dayOpen || !live.live) return { error: 'The day of this position has ended.' };
+  const err = checkTpSl(b.side, b.entry, target, sl, live.close, b.liqPrice);
+  if (err) return { error: err };
+  const { sl: _oldSl, target: _oldTp, ...rest } = b;
+  return {
+    ...rest,
+    ...(target ? { target } : {}),
+    ...(sl ? { sl } : {}),
+    dayHighAtEntry: live.high,
+    dayLowAtEntry: live.low,
+    maxSince: live.close,
+    minSince: live.close,
+    checkedUntil: Math.max(b.checkedUntil, Math.floor(now / MIN) * MIN + MIN),
+  };
 }
 
 /**
@@ -330,10 +413,12 @@ function isBet(x: unknown): x is Bet {
   const b = x as Bet;
   return (
     !!b && typeof b.id === 'string' && typeof b.coin === 'string' && (b.side === 'high' || b.side === 'low') &&
-    [b.target, b.amount, b.entry, b.qty, b.placedAt, b.dayOpen, b.dayClose, b.maxSince, b.minSince, b.checkedUntil]
+    [b.amount, b.entry, b.qty, b.placedAt, b.dayOpen, b.dayClose, b.maxSince, b.minSince, b.checkedUntil]
       .every((n) => typeof n === 'number' && Number.isFinite(n)) &&
     (b.status === 'open' || b.status === 'settled') &&
     (b.rates === undefined || isRates(b.rates)) &&
+    (b.target === undefined || (typeof b.target === 'number' && Number.isFinite(b.target) && b.target > 0)) &&
+    (b.sl === undefined || (typeof b.sl === 'number' && Number.isFinite(b.sl) && b.sl > 0)) &&
     (b.leverage === undefined || (Number.isInteger(b.leverage) && b.leverage >= 1 && b.leverage <= MAX_LEVERAGE &&
       [b.margin, b.liqPrice].every((n) => typeof n === 'number' && Number.isFinite(n))))
   );

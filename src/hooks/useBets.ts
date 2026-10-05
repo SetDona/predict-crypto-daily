@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchKlines } from '../api/binance';
 import { QUOTE, type Candle, type CoinId } from '../lib/types';
 import {
-  applyMinutes, applyTick, BETS_KEY, closeBet, COSTS_KEY, createBet, loadBets, loadCostSettings, parseBets, parseCostSettings,
+  applyMinutes, applyTick, BETS_KEY, closeBet, editTpSl, COSTS_KEY, createBet, loadBets, loadCostSettings, parseBets, parseCostSettings,
   loadLeverage, loadWalletStart, parseWalletStart, saveBets, saveCostSettings, saveLeverage, saveWalletStart, summarize, WALLET_KEY,
   type Bet, type CostSettings, type NewBetInput, type WalletStart,
 } from '../lib/bets';
@@ -159,15 +159,7 @@ export function useBets() {
     const now = Date.now();
     try {
       const symbol = `${b.coin}${QUOTE}`;
-      const minutes: Candle[] = [];
-      let start = b.checkedUntil;
-      while (start <= now) {
-        const page = await fetchKlines({ symbol, interval: '1m', startTime: start, endTime: now, limit: 1000 });
-        if (!page.length) break;
-        minutes.push(...page);
-        start = page[page.length - 1].openTime + MIN;
-        if (page.length < 1000) break;
-      }
+      const minutes = await minutesSince(b, now);
       const price = livePrice ?? minutes[minutes.length - 1]?.close ??
         (await fetchKlines({ symbol, interval: '1m', startTime: now - 2 * MIN, endTime: now, limit: 2 })).at(-1)?.close;
       if (price == null) return 'Couldn’t get the current price. Try again.';
@@ -178,5 +170,44 @@ export function useBets() {
     }
   }, []);
 
-  return { bets, place, closeNow, applyTicks, exportJson, importJson, reset, saveFailed, costs, setCosts, start: start.start, startedAt: start.since, leverage, setLeverage };
+  /**
+   * Change an open position's TP and SL. First catch up on the minutes since the last check (a level already
+   * reached settles the bet as before), then apply the new levels from now on. Needs the coin's live candle.
+   */
+  const editNow = useCallback(async (id: string, target: number | undefined, sl: number | undefined, live: Candle): Promise<string | null> => {
+    const b = betsRef.current.find((x) => x.id === id);
+    if (!b || b.status !== 'open') return 'This position has already closed.';
+    const now = Date.now();
+    try {
+      const minutes = await minutesSince(b, now);
+      const caught = applyMinutes(b, minutes, now);
+      if (caught.status !== 'open') {
+        setBets((prev) => prev.map((x) => (x.id === id ? caught : x)));
+        return 'This position closed before the change (a level was already reached).';
+      }
+      const res = editTpSl(caught, target, sl, live, now);
+      if ('error' in res) return res.error;
+      setBets((prev) => prev.map((x) => (x.id === id && x.status === 'open' ? res : x)));
+      return null;
+    } catch {
+      return 'Couldn’t reach Binance to check the latest prices. Try again.';
+    }
+  }, []);
+
+  return { bets, place, closeNow, editNow, applyTicks, exportJson, importJson, reset, saveFailed, costs, setCosts, start: start.start, startedAt: start.since, leverage, setLeverage };
+}
+
+/** One-minute candles for a bet's coin from its bookmark up to `now` (pages of up to 1,000). */
+async function minutesSince(b: Bet, now: number): Promise<Candle[]> {
+  const symbol = `${b.coin}${QUOTE}`;
+  const minutes: Candle[] = [];
+  let start = b.checkedUntil;
+  while (start <= now) {
+    const page = await fetchKlines({ symbol, interval: '1m', startTime: start, endTime: now, limit: 1000 });
+    if (!page.length) break;
+    minutes.push(...page);
+    start = page[page.length - 1].openTime + MIN;
+    if (page.length < 1000) break;
+  }
+  return minutes;
 }

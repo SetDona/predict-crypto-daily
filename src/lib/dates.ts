@@ -34,12 +34,10 @@ export function isCurrentMonth(year: number, month: number, now: number = Date.n
 }
 
 /** e.g. "Mon, Oct 5, 2026" — always formatted in UTC so it matches the candle. */
+const DAY_LONG = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const DAY_SHORT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
 export function formatDayUTC(year: number, month: number, day: number, withWeekday = true): string {
-  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString('en-US', {
-    weekday: withWeekday ? 'short' : undefined,
-    month: 'short',
-    day: 'numeric',
-    year: withWeekday ? 'numeric' : undefined,
-    timeZone: 'UTC',
-  });
+  // Cached formatters (building one per call is slow; the chart formats many dates per frame).
+  return (withWeekday ? DAY_LONG : DAY_SHORT).format(Date.UTC(year, month - 1, day));
 }

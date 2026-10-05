@@ -1,5 +1,6 @@
+import { memo } from 'react';
 import { useClock } from '../hooks/useClock';
-import { localZoneLabel } from '../lib/format';
+import { dateFormat, localZoneLabel } from '../lib/format';
 
 const DAY = 86_400_000;
 const two = (n: number) => String(n).padStart(2, '0');
@@ -8,7 +9,8 @@ const two = (n: number) => String(n).padStart(2, '0');
  * Your local time next to Binance time (UTC, synced with Binance's server clock), and how long until the UTC day
  * closes: that's when daily candles close and open positions settle.
  */
-export function HeaderClock() {
+// memo: it has its own 1-second tick, so it doesn't need to re-render with the rest of the page.
+export const HeaderClock = memo(function HeaderClock() {
   const { now, offset } = useClock();
   const binance = now + (offset ?? 0);
   const local = new Date(now);
@@ -23,13 +25,13 @@ export function HeaderClock() {
       <div className="clock-item">
         <span className="clock-label">Local · {localZoneLabel(now)}</span>
         <span className="clock-time mono">
-          {local.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' })}
+          {dateFormat({ hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(local)}
         </span>
       </div>
       <div className="clock-item" title={synced ? `Synced with Binance’s server clock (this device is ${Math.abs(offset!) < 1000 ? 'within a second' : `${(Math.abs(offset!) / 1000).toFixed(1)} s ${offset! > 0 ? 'behind' : 'ahead'}`})` : 'Not synced with Binance yet: showing this device’s clock in UTC'}>
         <span className="clock-label">Binance · UTC{synced ? '' : ' *'}</span>
         <span className="clock-time mono">
-          {utc.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'UTC' })}
+          {dateFormat({ hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'UTC' }).format(utc)}
         </span>
       </div>
       <div className="clock-item">
@@ -38,4 +40,4 @@ export function HeaderClock() {
       </div>
     </div>
   );
-}
+});

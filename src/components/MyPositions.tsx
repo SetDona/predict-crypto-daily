@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
 import type { Bet, LivePrice } from '../lib/bets';
 import { Positions, loadView, saveView, type PositionsView } from './Positions';
@@ -12,11 +12,13 @@ type Tab = 'open' | 'history';
  * and Order History (closed ones, with filters and totals). List / Grid applies to both.
  * An old #/history link opens straight on the Order History tab (read before the address is rewritten to the coin).
  */
-export function MyPositions({ bets, coin, liveByCoin, onCloseBet, onEditBet, onSelectCoin }: {
+export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, onCloseBet, onCancelOrder, onEditBet, onSelectCoin }: {
   bets: Bet[];
   coin: CoinId;
   liveByCoin: Record<string, LivePrice>;
   onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
+  /** Cancel a waiting limit order. */
+  onCancelOrder: (id: string) => Promise<string | null>;
   /** Change an open position's TP/SL (needs the coin's live candle). */
   onEditBet: (id: string, target: number | undefined, sl: number | undefined, live: Candle) => Promise<string | null>;
   /** Switch the dashboard to a coin (clicking a coin in the table). */
@@ -24,7 +26,8 @@ export function MyPositions({ bets, coin, liveByCoin, onCloseBet, onEditBet, onS
 }) {
   const [tab, setTab] = useState<Tab>(() => (/^#\/?history/.test(window.location.hash) ? 'history' : 'open'));
   const [view, setView] = useState<PositionsView>(() => loadView());
-  const open = bets.filter((b) => b.status === 'open').sort((a, b) => b.placedAt - a.placedAt);
+  // Open positions and waiting limit orders; closed and cancelled ones are in Order History.
+  const open = bets.filter((b) => b.status === 'open' || b.status === 'pending').sort((a, b) => b.placedAt - a.placedAt);
   const closedCount = bets.length - open.length;
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: 'open', label: 'My Positions', count: open.length },
@@ -46,13 +49,13 @@ export function MyPositions({ bets, coin, liveByCoin, onCloseBet, onEditBet, onS
       </div>
       <div id="pos-panel" role="tabpanel" aria-labelledby={`pos-tab-${tab}`}>
         {tab === 'history' ? (
-          <OrderHistory bets={bets} coin={coin} view={view} liveByCoin={liveByCoin} onSelectCoin={onSelectCoin} onCloseBet={onCloseBet} onEdit={onEditBet} />
+          <OrderHistory bets={bets} coin={coin} view={view} liveByCoin={liveByCoin} onSelectCoin={onSelectCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEditBet} />
         ) : open.length === 0 ? (
-          <p className="muted small bets-empty">No open positions. Closed ones are in Order History.</p>
+          <p className="muted small bets-empty">No open positions or waiting orders. Closed ones are in Order History.</p>
         ) : (
-          <Positions bets={open} coin={coin} view={view} liveByCoin={liveByCoin} onCloseBet={onCloseBet} onEdit={onEditBet} onSelectCoin={onSelectCoin} />
+          <Positions bets={open} coin={coin} view={view} liveByCoin={liveByCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEditBet} onSelectCoin={onSelectCoin} />
         )}
       </div>
     </section>
   );
-}
+});

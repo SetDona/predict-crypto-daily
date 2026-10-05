@@ -6,6 +6,30 @@ import { fmtMoneyDiff, fmtPrice } from '../lib/format';
 import { GREEN, RED } from '../lib/colors';
 
 /**
+ * "Cancel" for a waiting limit order. No confirm step: nothing is lost by cancelling (the margin is freed) and the
+ * order can be placed again. If it had already filled, the message says so and it stays as a position.
+ */
+export function CancelOrderButton({ b, onCancel }: { b: Bet; onCancel: (id: string) => Promise<string | null> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (b.status !== 'pending') return null;
+  const run = async () => {
+    setBusy(true);
+    setError(await onCancel(b.id));
+    setBusy(false);
+  };
+  return (
+    <span className="close-confirm">
+      <button type="button" className="close-bet" onClick={run} disabled={busy}
+        aria-label={`Cancel the ${b.coin} ${b.side === 'high' ? 'Buy' : 'Sell'} limit order`}>
+        {busy ? 'Cancelling…' : 'Cancel'}
+      </button>
+      {error && <span className="warn-text small" role="alert">{error}</span>}
+    </span>
+  );
+}
+
+/**
  * "Close" for an open bet, with a confirm step showing the price and result (when the live price is known),
  * so a stray click can't end a bet.
  */

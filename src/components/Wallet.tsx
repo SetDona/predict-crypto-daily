@@ -17,7 +17,7 @@ export function WalletButton({ bets, start, onOpen }: { bets: Bet[]; start: numb
       title={`Started at ${fmtBalance(start)} · result ${formatMoney(s.pnl)}`}>
       <span className="wallet-label">Wallet</span>
       <span className="mono wallet-balance" style={{ color: tone(s.pnl) }}>{fmtBalance(s.balance)}</span>
-      {s.open > 0 && <span className="wallet-open">{s.open} open</span>}
+      {s.open + s.pending > 0 && <span className="wallet-open">{s.open > 0 ? `${s.open} open` : ''}{s.open > 0 && s.pending > 0 ? ' · ' : ''}{s.pending > 0 ? `${s.pending} waiting` : ''}</span>}
     </button>
   );
 }
@@ -112,7 +112,7 @@ export function WalletDrawer(props: {
         </div>
         <div className="drawer-stats muted small">
           {coinFilter !== 'all' && <>{coinFilter}: <span className="mono" style={{ color: tone(s.pnl) }}>{formatMoney(s.pnl)}</span> · </>}
-          {s.settled} settled · {s.settled ? Math.round((s.wins / s.settled) * 100) : 0}% won · {s.open} open
+          {s.settled} settled · {s.settled ? Math.round((s.wins / s.settled) * 100) : 0}% won · {s.open} open{s.pending ? ` · ${s.pending} waiting` : ''}
         </div>
         {(s.fees !== 0 || s.funding !== 0) && (
           <div className="drawer-stats muted small">

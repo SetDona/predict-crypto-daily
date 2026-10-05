@@ -1,12 +1,12 @@
 import { useEffect, useId, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
 import {
-  type Bet, type LivePrice, checkTpSl, costsAt, fundingCount, FUNDING_PERIOD_MS, openFeeOf, stopPrice, targetPrice,
+  type Bet, type LivePrice, checkTpSl, costsAt, fundingCount, FUNDING_PERIOD_MS, openFeeOf, openRateOf, stopPrice, targetPrice,
 } from '../lib/bets';
-import { fmtBalance, fmtDuration, fmtLocalDateTime, fmtLocalTime, fmtMoneyDiff, fmtPrice, fmtQty } from '../lib/format';
+import { numFormat, fmtBalance, fmtDuration, fmtLocalDateTime, fmtLocalTime, fmtMoneyDiff, fmtPrice, fmtQty } from '../lib/format';
 import { GREEN, RED } from '../lib/colors';
 import { StatusBadge } from './StatusBadge';
-import { CloseBetButton } from './CloseBetButton';
+import { CancelOrderButton, CloseBetButton } from './CloseBetButton';
 import { CalcTip, type CalcLine } from './CalcTip';
 
 export type PositionsView = 'list' | 'grid';
@@ -35,7 +35,7 @@ export const REASON = { target: 'TP hit', stop: 'SL hit', close: 'day close', ma
 /** A signed price difference with the same decimals as `ref` is shown with: +10.59 next to 2,699.41. */
 function signedLike(diff: number, ref: number): string {
   const dp = (fmtPrice(ref).split('.')[1] ?? '').length;
-  return (diff >= 0 ? '+' : '−') + Math.abs(diff).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+  return (diff >= 0 ? '+' : '−') + numFormat({ minimumFractionDigits: dp, maximumFractionDigits: dp }).format(Math.abs(diff));
 }
 
 /** 2h 05m 09s */
@@ -67,6 +67,9 @@ function positionModel(b: Bet, price: LivePrice | null) {
   const now = Date.now();
   const r = b.rates;
   const open = b.status === 'open';
+  // A waiting limit order, or one that ended unfilled: no position, so no price move, fees or result.
+  const pending = b.status === 'pending';
+  const inactive = pending || b.status === 'cancelled';
   const up = b.side === 'high';
   const live = price && price.candle.openTime === b.dayOpen ? price.candle : null;
   const livePrice = live?.close ?? null;
@@ -77,10 +80,10 @@ function positionModel(b: Bet, price: LivePrice | null) {
   // ---- total ----
   // Open positions show an ESTIMATE (marked ≈): the total if closed now, with the closing fee at the taker rate.
   let result: number | null = null;
-  if (!open) result = b.pnl ?? 0;
-  else if (live) result = costsAt(b, live.close, now).net;
+  if (b.status === 'settled') result = b.pnl ?? 0;
+  else if (open && live) result = costsAt(b, live.close, now).net;
   const estimate = open;
-  const fundingSoFar = !r ? null : open ? costsAt(b, b.entry, now).funding : b.funding ?? 0;
+  const fundingSoFar = !r || inactive ? null : open ? costsAt(b, b.entry, now).funding : b.funding ?? 0;
 
   // ---- fees: fee open + fee close + funding as one number; the hover shows each part ----
   const exitMaker = b.reason === 'target';
@@ -88,8 +91,8 @@ function positionModel(b: Bet, price: LivePrice | null) {
     : open ? (livePrice != null ? livePrice * b.qty * r.taker : null) // ≈ if closed now (market order, taker)
     : (b.exitPrice ?? b.entry) * b.qty * (exitMaker ? r.maker : r.taker);
   // Each part is rounded to the cent, so the column equals the sum shown in its hover.
-  const fees: number | null = !r ? null : -cents(openFee) - cents(closeFee ?? 0) + cents(fundingSoFar ?? 0);
-  const feesTip: Tip | null = !r ? null : (() => {
+  const fees: number | null = !r || inactive ? null : -cents(openFee) - cents(closeFee ?? 0) + cents(fundingSoFar ?? 0);
+  const feesTip: Tip | null = !r || inactive ? null : (() => {
     const entryValue = b.qty * b.entry;
     const perFunding = cents(Math.abs(entryValue * r.funding));
     const pays = up ? r.funding >= 0 : r.funding < 0;
@@ -101,7 +104,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
         ? { op: '+', label: `Fee close · ≈ now, taker ${pctRate(r.taker)}`, value: closeFee != null ? fmtMoneyDiff(-cents(closeFee), 100) : 'waiting…' }
         : { op: '+', label: `Fee close · ${exitMaker ? 'maker' : 'taker'} ${pctRate(exitMaker ? r.maker : r.taker)}`, value: fmtMoneyDiff(-cents(closeFee ?? 0), 100) };
     const parts: CalcLine[] = [
-      { label: `Fee open · taker ${pctRate(r.taker)}`, value: fmtMoneyDiff(-cents(openFee), 100) },
+      { label: `Fee open · ${b.type === 'limit' ? 'maker (limit)' : 'taker'} ${pctRate(openRateOf(b, r))}`, value: fmtMoneyDiff(-cents(openFee), 100) },
       closeLine,
       { op: '+', label: `Funding · ${pays ? 'paid' : 'received'} ${n} × ${fmtBalance(perFunding)}`, value: fmtMoneyDiff(cents(fundingSoFar ?? 0), 100) },
       { op: '=', label: open ? '≈ Fees if closed now' : 'Fees', value: fmtMoneyDiff(fees ?? 0, 100), result: true },
@@ -185,7 +188,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
   })();
 
   // ---- price move: (exit or price now − entry) × amount, signed by side; a liquidation loses the margin ----
-  const exitNow = open ? livePrice : b.exitPrice ?? b.entry;
+  const exitNow = inactive ? null : open ? livePrice : b.exitPrice ?? b.entry;
   const liquidated = b.reason === 'liquidated';
   const priceMove: number | null = exitNow == null ? null
     : liquidated && b.margin != null ? -b.margin
@@ -255,6 +258,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
     ],
     note: open
       ? 'Locked from your balance while the position is open. Isolated: a liquidation loses this margin (plus fees), not the rest of your balance.'
+      : pending ? 'Reserved from your balance while the limit order waits (freed if it’s cancelled or expires).'
       : 'Was locked while the position was open and returned (plus or minus the total) when it closed.',
   } : null;
 
@@ -276,12 +280,30 @@ function positionModel(b: Bet, price: LivePrice | null) {
   } : null;
 
   // ---- Time tip: opened → closed (or now), how long, and when an open position settles ----
-  const end = !open && b.settledAt ? b.settledAt : null;
-  const timeTip: Tip = open
+  const end = !open && !pending && b.settledAt ? b.settledAt : null;
+  const timeTip: Tip = pending
+    ? {
+        title: () => `Waiting for ${fmtDuration(Date.now() - b.placedAt)}`,
+        lines: () => [
+          { label: 'Ordered', value: fmtLocalDateTime(b.placedAt) },
+          { label: 'Expires at the day close', value: fmtLocalDateTime(b.dayClose + 1), space: true },
+          { label: 'Time left', value: countdown(b.dayClose + 1 - Date.now()) },
+        ],
+      }
+    : b.status === 'cancelled'
+    ? {
+        title: b.cancelReason === 'expired' ? 'Expired unfilled' : 'Cancelled',
+        lines: [
+          { label: 'Ordered', value: fmtLocalDateTime(b.orderedAt ?? b.placedAt) },
+          { label: b.cancelReason === 'expired' ? 'Expired (day close)' : 'Cancelled', value: fmtLocalDateTime(end ?? b.placedAt) },
+        ],
+      }
+    : open
     ? {
         title: () => `Open for ${fmtDuration(Date.now() - b.placedAt)}`,
         lines: () => [
-          { label: 'Opened', value: fmtLocalDateTime(b.placedAt) },
+          ...(b.orderedAt ? [{ label: 'Limit order placed', value: fmtLocalDateTime(b.orderedAt) }] : []),
+          { label: b.orderedAt ? 'Filled' : 'Opened', value: fmtLocalDateTime(b.placedAt) },
           { label: 'Now', value: fmtLocalTime(Date.now()) },
           { op: '=', label: 'Open for', value: fmtDuration(Date.now() - b.placedAt), result: true },
           { label: 'Day close (auto-settle)', value: fmtLocalDateTime(b.dayClose + 1), space: true },
@@ -291,16 +313,19 @@ function positionModel(b: Bet, price: LivePrice | null) {
     : {
         title: `Held for ${fmtDuration((end ?? b.placedAt) - b.placedAt)}`,
         lines: [
-          { label: 'Opened', value: fmtLocalDateTime(b.placedAt) },
+          ...(b.orderedAt ? [{ label: 'Limit order placed', value: fmtLocalDateTime(b.orderedAt) }] : []),
+          { label: b.orderedAt ? 'Filled' : 'Opened', value: fmtLocalDateTime(b.placedAt) },
           { label: `Closed (${REASON[b.reason ?? 'close']})`, value: fmtLocalDateTime(end ?? b.placedAt) },
           { op: '=', label: 'Held for', value: fmtDuration((end ?? b.placedAt) - b.placedAt), result: true },
         ],
       };
   return {
-    r, open, up, live, livePrice, openFee, closeFee, tp, sp, result, fundingSoFar,
+    r, open, pending, inactive, up, live, livePrice, openFee, closeFee, tp, sp, result, fundingSoFar,
     fees, feesTip, marginTip, leverageTip, resultTip, levelsTip, amountTip, timeTip, priceMove, priceMoveTip, estimate, end,
     canClose: live && price?.fresh ? live.close : null,
-    detail: open ? '' : REASON[b.reason ?? 'close'],
+    detail: open || inactive ? '' : REASON[b.reason ?? 'close'],
+    // How far the price still has to go to fill a waiting limit order (+ = up), from the live price.
+    toFill: pending && livePrice != null ? (b.entry - livePrice) / livePrice : null,
   };
 }
 
@@ -315,17 +340,20 @@ export interface PositionsProps {
   view: PositionsView;
   liveByCoin: Record<string, LivePrice>;
   onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
+  /** Cancel a waiting limit order. */
+  onCancelOrder: (id: string) => Promise<string | null>;
   onEdit: (id: string, target: number | undefined, sl: number | undefined, live: Candle) => Promise<string | null>;
   onSelectCoin: (coin: CoinId) => void;
 }
 
 /** My Positions, as a table (list) or as cards (grid). */
-export function Positions({ bets, coin, view, liveByCoin, onCloseBet, onEdit, onSelectCoin }: PositionsProps) {
+export function Positions({ bets, coin, view, liveByCoin, onCloseBet, onCancelOrder, onEdit, onSelectCoin }: PositionsProps) {
   const [editing, setEditing] = useState<string | null>(null);
   const items = bets.map((b) => ({ b, m: positionModel(b, liveByCoin[b.coin] ?? null), price: liveByCoin[b.coin] ?? null }));
   const common = (b: Bet) => ({
     onSelectCoin: b.coin === coin ? undefined : onSelectCoin,
     onCloseBet,
+    onCancelOrder,
     editing: editing === b.id,
     onToggleEdit: () => setEditing((cur) => (cur === b.id ? null : b.id)),
     onSave: async (target: number | undefined, sl: number | undefined) => {
@@ -369,6 +397,7 @@ interface ItemProps {
   price: LivePrice | null;
   onSelectCoin?: (coin: CoinId) => void;
   onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
+  onCancelOrder: (id: string) => Promise<string | null>;
   editing: boolean;
   onToggleEdit: () => void;
   onSave: (target: number | undefined, sl: number | undefined) => Promise<string | null>;
@@ -404,7 +433,7 @@ function Levels({ b, m, editing, onToggleEdit }: Pick<ItemProps, 'b' | 'm' | 'ed
           <span className="levels-sl" style={{ color: b.sl ? RED : undefined }}>SL {b.sl ? `${up ? '−' : '+'}${b.sl}` : '—'}</span>
         </span>
       </CalcTip>
-      {m.open && <EditButton b={b} editing={editing} onToggleEdit={onToggleEdit} />}
+      {(m.open || m.pending) && <EditButton b={b} editing={editing} onToggleEdit={onToggleEdit} />}
     </span>
   );
 }
@@ -439,6 +468,24 @@ function timeText(b: Bet, m: Model) {
   );
 }
 
+/** "2,700.00 → 2,750.00"; a limit order shows its price, "limit", and how far the price still has to go to fill it. */
+function EntryExit({ b, m }: { b: Bet; m: Model }) {
+  if (m.pending) {
+    return (
+      <span title="Waiting for the price to reach the limit">
+        {fmtPrice(b.entry)} <span className="dim">limit</span>
+        {m.toFill != null && <span className="muted small"> · {m.toFill >= 0 ? '↑' : '↓'} {Math.abs(m.toFill * 100).toFixed(2)}% to fill</span>}
+      </span>
+    );
+  }
+  if (b.status === 'cancelled') return <span>{fmtPrice(b.entry)} <span className="dim">limit</span> → <span className="muted">—</span></span>;
+  return (
+    <>
+      {fmtPrice(b.entry)}{b.type === 'limit' && <span className="dim" title="Opened by a limit order"> L</span>} → {!m.open && b.exitPrice != null ? fmtPrice(b.exitPrice) : <span className="muted">—</span>}
+    </>
+  );
+}
+
 // ---- list row ----
 
 function PositionRow(p: ItemProps) {
@@ -452,18 +499,18 @@ function PositionRow(p: ItemProps) {
             <CalcTip title={m.amountTip.title} lines={m.amountTip.lines} note={m.amountTip.note}>
               {fmtQty(b.qty, b.coin)}
             </CalcTip>
-            {m.open && <EditButton b={b} editing={p.editing} onToggleEdit={p.onToggleEdit} />}
+            {(m.open || m.pending) && <EditButton b={b} editing={p.editing} onToggleEdit={p.onToggleEdit} />}
           </span>
         </td>
         <td className="num mono mid-num">{m.marginTip ? <CalcTip title={m.marginTip.title} lines={m.marginTip.lines} note={m.marginTip.note}>{fmtBalance(b.margin ?? 0)}</CalcTip> : <span className="muted" title="Placed before leverage">—</span>}</td>
         <td className="mono lev-cell">{m.leverageTip ? <CalcTip title={m.leverageTip.title} lines={m.leverageTip.lines} note={m.leverageTip.note}>{b.leverage}×</CalcTip> : <span className="muted" title="Placed before leverage">—</span>}</td>
         <td className="mono"><CalcTip title={m.timeTip.title} lines={m.timeTip.lines}>{fmtDuration((m.end ?? Date.now()) - b.placedAt)}</CalcTip></td>
-        <td className="mono">{fmtPrice(b.entry)} → {!m.open && b.exitPrice != null ? fmtPrice(b.exitPrice) : <span className="muted">—</span>}</td>
+        <td className="mono"><EntryExit b={b} m={m} /></td>
         <td><StatusBadge b={b} />{m.detail && <span className="muted small"> {m.detail}</span>}</td>
         <td className="num mono" style={{ color: m.priceMove != null ? tone(m.priceMove) : undefined }}><Money tip={m.priceMoveTip} value={m.priceMove} /></td>
         <td className="num mono fee-cell">{m.r ? <Money tip={m.feesTip} value={m.fees} approx={m.estimate} /> : <span className="muted" title="Placed before fees were charged">—</span>}</td>
         <td className="num mono" style={{ color: m.result != null ? tone(m.result) : undefined }}><Money tip={m.resultTip} value={m.result} approx={m.estimate} /></td>
-        <td className="actions"><CloseBetButton b={b} livePrice={m.canClose} onClose={p.onCloseBet} /></td>
+        <td className="actions">{m.pending ? <CancelOrderButton b={b} onCancel={p.onCancelOrder} /> : <CloseBetButton b={b} livePrice={m.canClose} onClose={p.onCloseBet} />}</td>
       </tr>
       {p.editing && (
         <tr className="edit-row">
@@ -479,7 +526,7 @@ function PositionRow(p: ItemProps) {
 function PositionCard(p: ItemProps) {
   const { b, m } = p;
   return (
-    <article className={`pos-card${m.open ? '' : ' settled'}`} aria-label={`${b.coin} ${b.side === 'high' ? 'Buy' : 'Sell'} position`}>
+    <article className={`pos-card${m.open || m.pending ? '' : ' settled'}`} aria-label={`${b.coin} ${b.side === 'high' ? 'Buy' : 'Sell'} position`}>
       <header className="pos-head">
         <span className="pos-coin"><CoinName b={b} onSelectCoin={p.onSelectCoin} /> <SideChip b={b} label /></span>
         {b.leverage && <span className="pos-lev mono">{b.leverage}×</span>}
@@ -488,12 +535,12 @@ function PositionCard(p: ItemProps) {
 
       <div className="pos-result mono" style={{ color: m.result != null ? tone(m.result) : undefined }}>
         <Money tip={m.resultTip} value={m.result} approx={m.estimate} />
-        <span className="pos-result-label muted">{m.open ? 'total if closed now' : 'total'}</span>
+        <span className="pos-result-label muted">{m.pending ? <EntryExit b={b} m={m} /> : m.open ? 'total if closed now' : b.status === 'cancelled' ? 'no position' : 'total'}</span>
       </div>
 
       <dl className="pos-kv">
-        <div><dt>Entry</dt><dd className="mono">{fmtPrice(b.entry)}</dd></div>
-        <div><dt>{m.open ? 'Price now' : 'Exit'}</dt><dd className="mono">{m.open ? (m.livePrice != null ? fmtPrice(m.livePrice) : '—') : b.exitPrice != null ? fmtPrice(b.exitPrice) : '—'}</dd></div>
+        <div><dt>{b.type === 'limit' ? 'Entry · limit' : 'Entry'}</dt><dd className="mono">{fmtPrice(b.entry)}</dd></div>
+        <div><dt>{m.open || m.pending ? 'Price now' : 'Exit'}</dt><dd className="mono">{m.open || m.pending ? (m.livePrice != null ? fmtPrice(m.livePrice) : '—') : b.exitPrice != null ? fmtPrice(b.exitPrice) : '—'}</dd></div>
         <div className="pos-kv-wide"><dt>TP / SL</dt><dd><Levels b={b} m={m} editing={p.editing} onToggleEdit={p.onToggleEdit} /></dd></div>
         <div><dt>Amount</dt><dd className="mono">{fmtQty(b.qty, b.coin)}</dd></div>
         <div><dt>{b.leverage ? 'Liq. price' : 'Value'}</dt><dd className="mono">{b.leverage ? (b.liqPrice ? fmtPrice(b.liqPrice) : 'none') : fmtBalance(b.amount)}</dd></div>
@@ -507,7 +554,7 @@ function PositionCard(p: ItemProps) {
 
       <footer className="pos-foot">
         <span className="muted small">{timeText(b, m)}</span>
-        <CloseBetButton b={b} livePrice={m.canClose} onClose={p.onCloseBet} />
+        {m.pending ? <CancelOrderButton b={b} onCancel={p.onCancelOrder} /> : <CloseBetButton b={b} livePrice={m.canClose} onClose={p.onCloseBet} />}
       </footer>
     </article>
   );
@@ -527,7 +574,10 @@ function TpSlEditor({ b, price, onSave, onCancel }: { b: Bet; price: LivePrice |
   const live = price && price.candle.openTime === b.dayOpen && price.fresh ? price.candle.close : null;
   const t = tp.trim() === '' ? undefined : Number(tp);
   const s = sl.trim() === '' ? undefined : Number(sl);
-  const check = live == null ? 'Waiting for the live price…' : checkTpSl(b.side, b.entry, t, s, live, b.liqPrice);
+  // A waiting limit order's levels only have to be on the right side of its limit price.
+  const check = live == null ? 'Waiting for the live price…'
+    : b.status === 'pending' ? checkTpSl(b.side, b.entry, t, s, b.entry, b.liqPrice, 'the limit price')
+    : checkTpSl(b.side, b.entry, t, s, live, b.liqPrice);
   const tpPrice = t ? (up ? b.entry + t : b.entry - t) : null;
   const slPrice = s ? (up ? b.entry - s : b.entry + s) : null;
 
@@ -558,7 +608,7 @@ function TpSlEditor({ b, price, onSave, onCancel }: { b: Bet; price: LivePrice |
           {b.liqPrice ? <> · liq {fmtPrice(b.liqPrice)}</> : null}
         </span>
         {(error ?? check) && <span className="warn-text" role="alert">{error ?? check}</span>}
-        <span className="muted">Only prices from now on count for the new levels.</span>
+        <span className="muted">{b.status === 'pending' ? 'The levels apply once the order fills.' : 'Only prices from now on count for the new levels.'}</span>
       </div>
       <div className="tpsl-actions">
         <button type="submit" className="close-bet" disabled={!!check || busy}>{busy ? 'Saving…' : 'Save'}</button>

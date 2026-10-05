@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModeSwitch, type ControlsValue } from './components/Controls';
 import { CoinPicker } from './components/CoinPicker';
 import { Summary } from './components/Summary';
@@ -9,18 +9,23 @@ import { PredictBar } from './components/PredictBar';
 import { WalletButton, WalletDrawer } from './components/Wallet';
 import { useBets } from './hooks/useBets';
 import { useLiveBetPrices } from './hooks/useLiveBetPrices';
-import { summarize, type LivePrice } from './lib/bets';
+import { summarize, type BetSide, type LivePrice } from './lib/bets';
 import { ChartSkeleton } from './components/Skeletons';
 import { useLiveKline } from './hooks/useLiveKline';
 import { useRecentDays } from './hooks/useRecentDays';
 import { useCoinRoute } from './hooks/useCoinRoute';
+import { useOlderDays } from './hooks/useOlderDays';
 import { mergeLiveCandles } from './lib/live';
 import { forecastTomorrow, type Forecast } from './lib/forecast';
 import { QUOTE, type Candle, type CoinId, type GraphMode } from './lib/types';
 import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCoins';
 
-/** The chart always shows the last 30 UTC days, today included. */
+/** Days in view when a coin opens (today included); the wheel / a pinch zooms between MIN and MAX. */
 const CHART_DAYS = 30;
+const MIN_DAYS = 10;
+const MAX_DAYS = 1000;
+/** Start loading the next older page when the view gets this close to the oldest loaded day. */
+const PREFETCH_DAYS = 30;
 
 export default function App() {
   // The coin is in the address (#/BTC): bookmarkable, shareable, Back / Forward switch coins.
@@ -31,7 +36,8 @@ export default function App() {
     document.title = `${coin}/${QUOTE} · Crypto Daily`;
   }, [coin]);
   // The active day, by its open time (not its index), so it stays put when a new day starts or the coin changes.
-  const [selTime, setSelTime] = useState<number | null>(null);
+  // The day the pointer is on in the chart (its open time); the market bar shows it, or today when null.
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
   const symbol = `${ctl.coin}${QUOTE}`;
   // One source for the chart, the market bar and the forecast: the coin's last ~62 daily candles up to today.
   const { state: recent, refresh: refreshRecent, retry } = useRecentDays(symbol);
@@ -52,7 +58,7 @@ export default function App() {
 
   // Live prices for every coin with an open prediction, so results and Close work whichever coin is on screen.
   const betCoins = useMemo(
-    () => [...new Set(wallet.bets.filter((b) => b.status === 'open' && b.coin !== ctl.coin).map((b) => b.coin))],
+    () => [...new Set(wallet.bets.filter((b) => (b.status === 'open' || b.status === 'pending') && b.coin !== ctl.coin).map((b) => b.coin))],
     [wallet.bets, ctl.coin],
   );
   const others = useLiveBetPrices(betCoins);
@@ -74,7 +80,31 @@ export default function App() {
     () => (recent.status === 'ready' ? mergeLiveCandles(recent.candles, liveCandle) : []),
     [recent, liveCandle],
   );
-  const candles = useMemo(() => recentCandles.slice(-CHART_DAYS), [recentCandles]);
+  // Scrolling back: older days load page by page and sit in front of the recent ones.
+  const older = useOlderDays(symbol, recentCandles[0]?.openTime ?? null);
+  const allCandles = useMemo(() => {
+    const first = recentCandles[0]?.openTime ?? Infinity;
+    return [...older.candles.filter((c) => c.openTime < first), ...recentCandles];
+  }, [older.candles, recentCandles]);
+  // Chart view: how many days (zoom) and how far back from today (scroll). A new coin starts at today, same zoom.
+  const [zoom, setZoom] = useState(CHART_DAYS);
+  const [offset, setOffset] = useState(0);
+  useEffect(() => setOffset(0), [symbol]);
+  // Zooming out past the loaded history shows what's loaded and asks for more.
+  const shown = Math.min(zoom, allCandles.length);
+  const maxOffset = Math.max(0, allCandles.length - shown);
+  const off = Math.min(offset, maxOffset);
+  const candles = useMemo(() => allCandles.slice(allCandles.length - shown - off, allCandles.length - off), [allCandles, shown, off]);
+  const changeView = (days: number, nextOffset: number) => {
+    const d = Math.max(MIN_DAYS, Math.min(MAX_DAYS, Math.round(days)));
+    setZoom(d);
+    setOffset(Math.max(0, Math.min(Math.round(nextOffset), allCandles.length - Math.min(d, allCandles.length))));
+  };
+  // Fetch the next older page before the view reaches the oldest loaded day (or when zoomed out past it).
+  const needOlder = allCandles.length - (shown + off) < PREFETCH_DAYS || zoom > allCandles.length;
+  useEffect(() => {
+    if (recent.status === 'ready' && recentCandles.length && needOlder && !older.done && !older.loading && !older.error) older.loadMore();
+  }, [recent.status, recentCandles.length, needOlder, older]);
   const [recentCoins, setRecentCoins] = useState<CoinId[]>(() => loadRecentCoins());
   // Last coin that loaded fine, so an unknown symbol can offer a way back.
   const lastGood = useRef<CoinId>(ctl.coin);
@@ -93,9 +123,11 @@ export default function App() {
   };
   const clearRecent = () => setRecentCoins(clearRecentCoins());
 
-  // Active day: what you picked on the chart, otherwise today (the newest candle).
-  const picked = selTime == null ? -1 : candles.findIndex((c) => c.openTime === selTime);
-  const selIdx = picked >= 0 ? picked : candles.length - 1;
+  // Day shown in the market bar: the one hovered on the chart, otherwise today (the newest candle).
+  const latest = allCandles[allCandles.length - 1] ?? null;
+  const selected = (hoverTime == null ? null : allCandles.find((c) => c.openTime === hoverTime)) ?? latest;
+  // Entry lines on the chart: open positions and waiting limit orders on the coin on screen.
+  const chartPositions = useMemo(() => wallet.bets.filter((b) => b.coin === ctl.coin && (b.status === 'open' || b.status === 'pending')), [wallet.bets, ctl.coin]);
 
   // Always tomorrow: the day after the latest candle, from the last 30 completed days. Not tied to the active day.
   const forecast: Forecast | null = useMemo(() => {
@@ -104,9 +136,17 @@ export default function App() {
     if (!recentCandles.length) return { ok: false, after: null, reason: 'No recent candles for this coin.', daysUsed: 0 };
     return forecastTomorrow(recentCandles);
   }, [recent, recentCandles]);
-  const typicalMoves = forecast?.ok
+  // Stable props, so zooming / hovering the chart doesn't re-render the order ticket and the positions table.
+  const typicalMoves = useMemo(() => (forecast?.ok
     ? { high: +(forecast.estOpen * forecast.bands.up50).toPrecision(2), low: +(forecast.estOpen * forecast.bands.down50).toPrecision(2) }
-    : null;
+    : null), [forecast]);
+  const selectCoin = useCallback((c: CoinId) => goCoin(c), [goCoin]);
+  const placeOrder = useCallback(
+    (side: BetSide, target: number | undefined, qty: number, sl: number | undefined, limit?: number) =>
+      (liveCandle ? wallet.place({ coin: ctl.coin, side, target, qty, sl, limit, live: liveCandle }) : 'Waiting for the live price…'),
+    [liveCandle, wallet.place, ctl.coin],
+  );
+  const available = useMemo(() => summarize(wallet.bets, wallet.start).available, [wallet.bets, wallet.start]);
 
   return (
     <div className="page">
@@ -133,7 +173,7 @@ export default function App() {
                 so the coin picker stays usable while a coin loads or fails. */}
             <Summary
               coin={ctl.coin}
-              day={candles[selIdx] ?? null}
+              day={selected}
               forecast={forecast}
               picker={<CoinPicker compact value={ctl.coin} recent={recentCoins} onSelect={(coin) => update({ coin })} onClearRecent={clearRecent} />}
             />
@@ -160,10 +200,20 @@ export default function App() {
             {recent.status === 'ready' && candles.length > 0 && (
               <PriceChart
                 candles={candles}
-                days={CHART_DAYS}
                 mode={ctl.mode}
-                selIdx={selIdx}
-                onSelect={(i) => setSelTime(candles[i]?.openTime ?? null)}
+                latest={latest ?? candles[candles.length - 1]}
+                onHover={setHoverTime}
+                positions={chartPositions}
+                view={{
+                  days: shown,
+                  offset: off,
+                  onChange: changeView,
+                  loadingOlder: older.loading,
+                  atStart: older.done && shown + off >= allCandles.length,
+                  olderError: older.error,
+                  onRetryOlder: older.loadMore,
+                  onToday: () => setOffset(0),
+                }}
                 modeSwitch={<ModeSwitch value={ctl.mode} onChange={(mode) => update({ mode })} />}
               />
             )}
@@ -175,11 +225,11 @@ export default function App() {
               liveFresh={liveFresh}
               bets={wallet.bets}
               typical={typicalMoves}
-              onPlace={(side, target, qty, sl) => (liveCandle ? wallet.place({ coin: ctl.coin, side, target, qty, sl, live: liveCandle }) : 'Waiting for the live price…')}
+              onPlace={placeOrder}
               costs={wallet.costs}
               leverage={wallet.leverage}
               onLeverage={wallet.setLeverage}
-              available={summarize(wallet.bets, wallet.start).available}
+              available={available}
             />
           </aside>
         </div>
@@ -188,8 +238,9 @@ export default function App() {
           coin={ctl.coin}
           liveByCoin={liveByCoin}
           onCloseBet={wallet.closeNow}
+          onCancelOrder={wallet.cancelNow}
           onEditBet={wallet.editNow}
-          onSelectCoin={(c) => update({ coin: c })}
+          onSelectCoin={selectCoin}
         />
 
         {walletOpen && (

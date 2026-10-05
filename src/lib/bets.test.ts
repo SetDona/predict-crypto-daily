@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMinutes, applyTick, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
+import { applyMinutes, applyTick, cancelOrder, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
 import type { Candle } from './types';
 
 const MIN = 60_000;
@@ -429,5 +429,85 @@ describe('TP and SL both optional (only the amount is required)', () => {
     if ('error' in b) throw new Error(b.error);
     expect(parseBets(JSON.stringify([b]))).toHaveLength(1);
     expect(parseBets(JSON.stringify([{ ...b, target: 0 }]))).toEqual([]);
+  });
+});
+
+describe('limit orders (set the entry price, fill later)', () => {
+  const m0 = Math.floor(placedAt / MIN) * MIN + MIN; // first full minute after placing
+  function limit(side: 'high' | 'low', price: number, extra: Partial<{ target: number; sl: number; leverage: number; available: number }> = {}) {
+    const b = createBet({ coin: 'ETH', side, qty: 1, limit: price, live: liveCandle(2015, 2020, 1990), rates: FUTURES_RATES, now: placedAt, ...extra }, []);
+    if ('error' in b) throw new Error(b.error);
+    return b;
+  }
+
+  it('waits as a pending order at its price; a Buy limit must be below the price now, a Sell above', () => {
+    const b = limit('high', 1980);
+    expect(b).toMatchObject({ status: 'pending', type: 'limit', entry: 1980, amount: 1980, orderedAt: placedAt });
+    const above = createBet({ coin: 'ETH', side: 'high', qty: 1, limit: 2015, live: liveCandle(2015), now: placedAt }, []);
+    expect(above).toHaveProperty('error');
+    expect((above as { error: string }).error).toMatch(/below the price now/);
+    expect(createBet({ coin: 'ETH', side: 'low', qty: 1, limit: 2000, live: liveCandle(2015), now: placedAt }, [])).toHaveProperty('error');
+    expect(createBet({ coin: 'ETH', side: 'low', qty: 1, limit: 2050, live: liveCandle(2015), now: placedAt }, [])).toMatchObject({ status: 'pending', entry: 2050 });
+    expect(createBet({ coin: 'ETH', side: 'high', qty: 1, limit: 0, live: liveCandle(2015), now: placedAt }, [])).toHaveProperty('error');
+  });
+
+  it('fills on the first minute that reaches the price, then TP / SL count only from the next minute', () => {
+    const b = limit('high', 1980, { target: 30 });
+    const out = applyMinutes(b, [
+      minute(m0, 2010, 1995, 2000), // not yet
+      minute(m0 + MIN, 2000, 1979, 1985), // fills at 1980 (TP 2010 not counted in this minute)
+      minute(m0 + 2 * MIN, 2012, 1985, 2011), // TP 2010 reached
+    ], m0 + 10 * MIN);
+    expect(out).toMatchObject({ status: 'settled', reason: 'target', exitPrice: 2010, placedAt: m0 + MIN, orderedAt: placedAt });
+    // Maker to open (resting order) and maker on the TP: 1980 × 0.02% + 2010 × 0.02%
+    expect(out.fees).toBeCloseTo(0.4 + 0.4, 2);
+    expect(out.pnl).toBeCloseTo(30 - 0.798, 2);
+  });
+
+  it('live ticks: an old day low does not fill it, a new low does', () => {
+    const b = limit('high', 1985);
+    expect(applyTick(b, liveCandle(1995, 2020, 1990)).status).toBe('pending');
+    const filled = applyTick(b, liveCandle(1990, 2020, 1984), placedAt + 5 * MIN);
+    expect(filled).toMatchObject({ status: 'open', placedAt: placedAt + 5 * MIN, maxSince: 1985, minSince: 1985, dayLowAtEntry: 1984 });
+  });
+
+  it('expires at the day close if the price never comes (no result, margin freed)', () => {
+    const b = limit('low', 2100, { leverage: 10 });
+    const mins: Candle[] = [];
+    for (let t = m0; t < dayOpen + DAY; t += MIN) mins.push(minute(t, 2030, 2000, 2010));
+    const out = applyMinutes(b, mins, dayOpen + DAY + 5 * MIN);
+    expect(out).toMatchObject({ status: 'cancelled', cancelReason: 'expired', settledAt: dayOpen + DAY - 1 });
+    expect(out.pnl).toBeUndefined();
+    expect(summarize([out], 1000)).toMatchObject({ balance: 1000, available: 1000, settled: 0, pending: 0 });
+    expect(applyTick(b, liveCandle(2040, 2050, 1990, false))).toMatchObject({ status: 'cancelled', cancelReason: 'expired' });
+  });
+
+  it('reserves margin + maker fee while waiting, and can be cancelled', () => {
+    const b = limit('high', 1980, { leverage: 10 });
+    expect(b.margin).toBe(198);
+    const s = summarize([b], 1000);
+    expect(s.pending).toBe(1);
+    expect(s.open).toBe(0);
+    expect(s.inUse).toBeCloseTo(198 + 0.4, 2);
+    const c = cancelOrder(b, placedAt + MIN);
+    expect(c).toMatchObject({ status: 'cancelled', cancelReason: 'cancelled' });
+    expect(summarize([c], 1000).available).toBe(1000);
+    expect(cancelOrder(c)).toBe(c);
+  });
+
+  it('a waiting order blocks a second one on the same side; TP / SL are checked against the limit price', () => {
+    const b = limit('high', 1980);
+    const again = createBet({ coin: 'ETH', side: 'high', qty: 1, live: liveCandle(2015), now: placedAt + MIN }, [b]);
+    expect((again as { error: string }).error).toMatch(/waiting limit order/);
+    expect(createBet({ coin: 'ETH', side: 'high', qty: 1, limit: 1980, sl: 10, leverage: 125, live: liveCandle(2015), now: placedAt }, [])).toHaveProperty('error');
+    const edited = editTpSl(b, 40, 20, liveCandle(2015), placedAt + MIN);
+    expect(edited).toMatchObject({ status: 'pending', target: 40, sl: 20 });
+  });
+
+  it('keeps pending / cancelled orders through storage', () => {
+    const b = limit('high', 1980);
+    const c = cancelOrder(b, placedAt + MIN);
+    expect(parseBets(JSON.stringify([b, c]))).toHaveLength(2);
+    expect(parseBets(JSON.stringify([{ ...b, type: 'stop' }]))).toHaveLength(0);
   });
 });

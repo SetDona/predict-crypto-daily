@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchKlines } from '../api/binance';
 import { QUOTE, type Candle, type CoinId } from '../lib/types';
 import {
-  applyMinutes, applyTick, BETS_KEY, closeBet, editTpSl, COSTS_KEY, createBet, loadBets, loadCostSettings, parseBets, parseCostSettings,
+  applyMinutes, applyTick, BETS_KEY, cancelOrder, closeBet, editTpSl, COSTS_KEY, createBet, loadBets, loadCostSettings, parseBets, parseCostSettings,
   loadLeverage, loadWalletStart, parseWalletStart, saveBets, saveCostSettings, saveLeverage, saveWalletStart, summarize, WALLET_KEY,
   type Bet, type CostSettings, type NewBetInput, type WalletStart,
 } from '../lib/bets';
@@ -62,7 +62,7 @@ export function useBets() {
       let changed = false;
       const next = prev.map((b) => {
         const tick = byCoin[b.coin];
-        if (b.status !== 'open' || !tick) return b;
+        if ((b.status !== 'open' && b.status !== 'pending') || !tick) return b;
         const u = applyTick(b, tick);
         if (u !== b) changed = true;
         return u;
@@ -71,7 +71,7 @@ export function useBets() {
     });
   }, []);
 
-  // REST check of every open bet: on start, every minute, and when the tab becomes visible again.
+  // REST check of every open bet and waiting limit order: on start, every minute, and when the tab becomes visible again.
   useEffect(() => {
     let cancelled = false;
     let running = false;
@@ -79,7 +79,7 @@ export function useBets() {
       if (running) return;
       running = true;
       try {
-        for (const b of betsRef.current.filter((x) => x.status === 'open')) {
+        for (const b of betsRef.current.filter((x) => x.status === 'open' || x.status === 'pending')) {
           if (cancelled) return;
           const now = Date.now();
           const end = Math.min(now, b.dayClose);
@@ -171,30 +171,47 @@ export function useBets() {
   }, []);
 
   /**
+   * Cancel a waiting limit order. First catch up on the minutes since the last check: if its price was already
+   * reached, it has filled and stays as a position (and the message says so).
+   */
+  const cancelNow = useCallback(async (id: string): Promise<string | null> => {
+    const b = betsRef.current.find((x) => x.id === id);
+    if (!b || b.status !== 'pending') return null;
+    const now = Date.now();
+    try {
+      const caught = applyMinutes(b, await minutesSince(b, now), now);
+      setBets((prev) => prev.map((x) => (x.id === id && x.status === 'pending' ? cancelOrder(caught, now) : x)));
+      return caught.status === 'pending' ? null : 'It had already filled, so it’s an open position now. Close it instead.';
+    } catch {
+      return 'Couldn’t reach Binance to check the latest prices. Try again.';
+    }
+  }, []);
+
+  /**
    * Change an open position's TP and SL. First catch up on the minutes since the last check (a level already
    * reached settles the bet as before), then apply the new levels from now on. Needs the coin's live candle.
    */
   const editNow = useCallback(async (id: string, target: number | undefined, sl: number | undefined, live: Candle): Promise<string | null> => {
     const b = betsRef.current.find((x) => x.id === id);
-    if (!b || b.status !== 'open') return 'This position has already closed.';
+    if (!b || (b.status !== 'open' && b.status !== 'pending')) return 'This position has already closed.';
     const now = Date.now();
     try {
       const minutes = await minutesSince(b, now);
       const caught = applyMinutes(b, minutes, now);
-      if (caught.status !== 'open') {
+      if (caught.status !== 'open' && caught.status !== 'pending') {
         setBets((prev) => prev.map((x) => (x.id === id ? caught : x)));
         return 'This position closed before the change (a level was already reached).';
       }
       const res = editTpSl(caught, target, sl, live, now);
       if ('error' in res) return res.error;
-      setBets((prev) => prev.map((x) => (x.id === id && x.status === 'open' ? res : x)));
+      setBets((prev) => prev.map((x) => (x.id === id && (x.status === 'open' || x.status === 'pending') ? res : x)));
       return null;
     } catch {
       return 'Couldn’t reach Binance to check the latest prices. Try again.';
     }
   }, []);
 
-  return { bets, place, closeNow, editNow, applyTicks, exportJson, importJson, reset, saveFailed, costs, setCosts, start: start.start, startedAt: start.since, leverage, setLeverage };
+  return { bets, place, closeNow, cancelNow, editNow, applyTicks, exportJson, importJson, reset, saveFailed, costs, setCosts, start: start.start, startedAt: start.since, leverage, setLeverage };
 }
 
 /** One-minute candles for a bet's coin from its bookmark up to `now` (pages of up to 1,000). */

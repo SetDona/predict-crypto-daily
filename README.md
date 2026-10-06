@@ -12,9 +12,12 @@ npm test           # unit tests (dates, parsing, formatting, forecast/backtest)
 npm run build      # type-check + production build into dist/
 ```
 
-In development, requests to `/binance/...` are proxied to `https://data-api.binance.vision`
-(see `vite.config.ts`), so you don't run into CORS problems. For a production build, set
-`VITE_BINANCE_BASE=https://data-api.binance.vision` (see `.env.example`) or put your own proxy in front.
+Prices come from **Binance USDⓈ-M Futures** (the market the positions simulate), not spot. That's why futures-only
+pairs such as **XAUUSDT** (gold), XAGUSDT and the oil contracts are available, and why some coins are listed per 1000
+(`1000SHIB`, `1000PEPE`). In development, requests to `/binance/...` are proxied to `https://fapi.binance.com`
+(see `vite.config.ts`). For a production build, set `VITE_BINANCE_BASE=https://fapi.binance.com` (it allows CORS;
+see `.env.example`) or put your own proxy in front. The coin picker searches every trading USDT perpetual from
+`GET /fapi/v1/exchangeInfo` (loaded once, the first time the picker opens; TradFi pairs are tagged).
 
 ## How it works
 
@@ -44,7 +47,8 @@ tomorrow's estimated open (today's live price). It uses the coin's own last ~62 
 forecast never uses future data (there's a test for this). Hover the line for the exact date window.
 
 **Live stream.** Today's candle streams from
-`wss://data-stream.binance.vision/ws/<symbol>@kline_1d` (Binance pushes it about every 2 s). The stream reconnects
+`wss://fstream.binance.com/market/ws/<symbol>@kline_1d` (Binance pushes it about every 250 ms; the app passes at most one
+update a second to the page). The old `wss://fstream.binance.com/ws/...` path no longer delivers kline streams. The stream reconnects
 with exponential backoff, when the browser comes back online, and when it goes silent for 20 s. After each
 reconnect it refetches in the background to fill any gap. At midnight UTC the closed candle is finalised and
 the new day is appended. There's no status badge; instead, placing a prediction is disabled whenever the live price is stale. The stream always feeds the forecast (tomorrow's estimated open); the chart and tiles only change
@@ -80,8 +84,8 @@ at that moment.
   Binance USDⓈ-M Futures. Fees are charged on `price × amount`: taker (0.05%) to open, maker (0.02%) when the target
   fills (a limit take-profit), taker when it ends at the day close or you close it. Funding is charged at 00:00,
   08:00 and 16:00 UTC while a bet is open, on `entry × amount` at a fixed rate (default 0.01% per 8 h): longs pay,
-  shorts receive. The real funding rate changes every period and isn't available here (fapi.binance.com), so it's an
-  estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
+  shorts receive. The real funding rate changes every period; it's available from `GET /fapi/v1/fundingRate` but
+  isn't used yet, so this is an estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
   Settings are in `localStorage` (`pcd.costs.v1`). Bets placed before this feature have no costs.
 - Status: **Betting** while open; once settled **Win** or **Lose** by the money result after costs (a close above the
   entry on a Buy is a win even without a TP, as long as it covers the fees).
@@ -137,7 +141,7 @@ Binance daily candles open at 00:00 UTC, which is 07:00 in Phnom Penh (UTC+7). D
   Order History can be bookmarked or opened in a new browser tab. Order History lists every closed position (list or
   grid) with filters (coin, side, result, how it ended, period) and totals (win rate, net result, fees, funding,
   best/worst).
-- **Clocks**: your local time, Binance time (UTC, synced with `GET /api/v3/time` every 10 minutes; marked `*` until
+- **Clocks**: your local time, Binance time (UTC, synced with `GET /fapi/v1/time` every 10 minutes; marked `*` until
   the first sync) and a countdown to the UTC day close, when daily candles close and open positions settle.
 - **Order ticket**: Buy (long) / Sell (short) buttons, then optional TP and SL, amount and leverage, *Create Order*, and a summary of
   value, margin, liquidation price, opening fee, win at TP, loss at SL, funding per 8 h and available balance.

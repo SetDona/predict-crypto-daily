@@ -1,6 +1,10 @@
 import type { Candle } from '../lib/types';
 import { DAY_MS, monthRangeUTC } from '../lib/dates';
 
+/**
+ * Binance USDⓈ-M futures market data (`/fapi/v1/...`). In dev, `/binance` is proxied to https://fapi.binance.com
+ * (vite.config.ts); a production build can point VITE_BINANCE_BASE straight at it (it allows CORS).
+ */
 const BASE: string = (import.meta.env?.VITE_BINANCE_BASE as string | undefined) ?? '/binance';
 
 /** Raw kline row as Binance returns it: numbers for times, strings for prices. */
@@ -42,7 +46,11 @@ export function parseKline(row: RawKline, now: number = Date.now()): Candle {
 function errorFor(status: number, body?: { code?: number; msg?: string }, symbol?: string): BinanceError {
   // Binance answers an unknown pair with HTTP 400 and {"code":-1121,"msg":"Invalid symbol."}
   if (status === 400 && body?.code === -1121) {
-    return new BinanceError(`${symbol ?? 'This pair'} isn't traded on Binance spot. Check the spelling.`, 'invalid-symbol', status);
+    return new BinanceError(
+      `${symbol ?? 'This pair'} isn't a Binance USDⓈ-M futures pair. Check the spelling (some coins are listed per 1000, e.g. 1000SHIB).`,
+      'invalid-symbol',
+      status,
+    );
   }
   if (status === 429 || status === 418) {
     return new BinanceError('Binance is rate-limiting requests. Wait a minute and retry.', 'rate-limited', status);
@@ -77,7 +85,7 @@ export async function fetchKlines(q: KlineQuery, fetchImpl: typeof fetch = fetch
   });
   let res: Response;
   try {
-    res = await fetchImpl(`${BASE}/api/v3/klines?${params}`, { signal: q.signal });
+    res = await fetchImpl(`${BASE}/fapi/v1/klines?${params}`, { signal: q.signal });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     throw new BinanceError('Could not reach Binance. Check your connection and retry.', 'network');
@@ -156,11 +164,58 @@ export async function fetchRecentDays(
   );
 }
 
-/** Binance's server time in ms (GET /api/v3/time). Used to show "Binance time" and the UTC day close accurately. */
+/** Binance's server time in ms (GET /fapi/v1/time). Used to show "Binance time" and the UTC day close accurately. */
 export async function fetchServerTime(signal?: AbortSignal): Promise<number> {
-  const res = await fetch(`${BASE}/api/v3/time`, { signal });
+  const res = await fetch(`${BASE}/fapi/v1/time`, { signal });
   if (!res.ok) throw new BinanceError(`Binance time request failed (HTTP ${res.status}).`, 'server', res.status);
   const body = (await res.json()) as { serverTime?: number };
   if (typeof body.serverTime !== 'number') throw new BinanceError('Binance time response was malformed.', 'server');
   return body.serverTime;
+}
+
+/** One tradable USDT-margined perpetual, as the coin picker needs it. */
+export interface FuturesSymbol {
+  /** Base asset as the app uses it, e.g. "BTC", "1000SHIB", "XAU". */
+  coin: string;
+  /** Crypto perpetual, or a TradFi one (gold, silver, oil…). */
+  kind: 'crypto' | 'tradfi';
+}
+
+interface RawExchangeSymbol {
+  symbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  contractType: string;
+  status: string;
+  underlyingType?: string;
+}
+
+/**
+ * Pick the pairs the app can use from GET /fapi/v1/exchangeInfo: quote USDT, perpetual (crypto or TradFi),
+ * status TRADING (so SETTLING / delisted ones are left out). Sorted by coin.
+ */
+export function parseFuturesSymbols(body: { symbols?: RawExchangeSymbol[] } | undefined, quote = 'USDT'): FuturesSymbol[] {
+  const out: FuturesSymbol[] = [];
+  for (const s of body?.symbols ?? []) {
+    if (s.quoteAsset !== quote || s.status !== 'TRADING') continue;
+    if (s.contractType !== 'PERPETUAL' && s.contractType !== 'TRADIFI_PERPETUAL') continue;
+    if (s.symbol !== `${s.baseAsset}${quote}`) continue;
+    out.push({ coin: s.baseAsset, kind: s.contractType === 'TRADIFI_PERPETUAL' ? 'tradfi' : 'crypto' });
+  }
+  return out.sort((a, b) => a.coin.localeCompare(b.coin));
+}
+
+let symbolsPromise: Promise<FuturesSymbol[]> | null = null;
+
+/** Every tradable USDT perpetual. Fetched once per session (the response is ~1 MB); a failure can be retried. */
+export function fetchFuturesSymbols(fetchImpl: typeof fetch = fetch): Promise<FuturesSymbol[]> {
+  symbolsPromise ??= (async () => {
+    const res = await fetchImpl(`${BASE}/fapi/v1/exchangeInfo`);
+    if (!res.ok) throw errorFor(res.status, await res.json().catch(() => undefined));
+    return parseFuturesSymbols(await res.json());
+  })().catch((e) => {
+    symbolsPromise = null;
+    throw e;
+  });
+  return symbolsPromise;
 }

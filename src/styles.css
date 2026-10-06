@@ -73,6 +73,10 @@ button, select, input { font: inherit; }
 }
 .picker-option[data-active='true'] { background: var(--border-strong); }
 .picker-option[aria-selected='true'] { color: #79c0ff; }
+.picker-tag {
+  margin-left: auto; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border-strong);
+  font-size: 11px; font-weight: 600; color: var(--muted);
+}
 .picker-hint { padding: 8px 10px; font-size: 13px; color: var(--muted); }
 .picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px 2px; border-top: 1px solid var(--grid); }
 .picker-foot .small { font-size: 12px; }

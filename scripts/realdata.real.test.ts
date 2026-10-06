@@ -1,7 +1,7 @@
 /**
  * Real-data check: runs the app's own settlement code against real Binance candles.
  * Skipped by `npm test`. Run with:
- *   REAL=1 VITE_BINANCE_BASE=https://data-api.binance.vision NODE_USE_ENV_PROXY=1 npx vitest run scripts/realdata.real.test.ts
+ *   REAL=1 VITE_BINANCE_BASE=https://fapi.binance.com NODE_USE_ENV_PROXY=1 npx vitest run scripts/realdata.real.test.ts
  */
 import { describe, it, expect } from 'vitest';
 import { fetchKlines, fetchServerTime } from '../src/api/binance';

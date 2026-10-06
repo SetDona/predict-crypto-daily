@@ -4,7 +4,7 @@
  * estimate built on the 30 days before it, and let it run to TP, SL, liquidation or the day close.
  * Hourly candles decide what was hit first; if TP and SL fall in the same hour, the SL counts (worst case, like the app).
  * Skipped by `npm test`. Run with:
- *   REAL=1 VITE_BINANCE_BASE=https://data-api.binance.vision npx vitest run scripts/backtest.real.test.ts
+ *   REAL=1 VITE_BINANCE_BASE=https://fapi.binance.com npx vitest run scripts/backtest.real.test.ts
  * Writes scripts/out/backtest-<date>.json.
  */
 import { describe, it } from 'vitest';

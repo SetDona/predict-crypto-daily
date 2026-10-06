@@ -18,13 +18,13 @@ export interface Candle {
   live: boolean;
 }
 
-/** Base asset symbol, e.g. "ETH". Any Binance spot asset traded against USDT. */
+/** Base asset symbol, e.g. "ETH", "1000SHIB", "XAU". Any Binance USDⓈ-M perpetual against USDT. */
 export type CoinId = string;
 
 /** Always offered in the coin picker. Custom coins the user finds are added to "Recent". */
 export const PRESET_COINS: CoinId[] = [
   'BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'TRX', 'AVAX', 'LINK',
-  'DOT', 'TON', 'LTC', 'BCH', 'NEAR', 'UNI', 'APT', 'SUI', 'SHIB', 'PEPE',
+  'DOT', 'LTC', 'BCH', 'NEAR', 'UNI', 'APT', 'SUI', '1000SHIB', '1000PEPE', 'XAU', 'XAG',
 ];
 export const QUOTE = 'USDT';
 

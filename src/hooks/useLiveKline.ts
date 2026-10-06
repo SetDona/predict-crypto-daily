@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { klineStreamUrl, parseWsKline } from '../api/binanceWs';
 import type { Candle } from '../lib/types';
+import { latestEvery } from '../lib/throttle';
 
 export type LiveStatus = 'off' | 'connecting' | 'live' | 'reconnecting' | 'offline';
 
@@ -15,7 +16,8 @@ export interface LiveState {
   attempt: number;
 }
 
-const STALE_MS = 20_000; // Binance pushes the 1d kline every ~2 s; 20 s of silence means a dead connection.
+const STALE_MS = 20_000; // Binance futures push the 1d kline every ~250 ms; 20 s of silence means a dead connection.
+const UI_EVERY_MS = 1000; // at most one candle update per second reaches React
 const MAX_BACKOFF_MS = 30_000;
 
 /**
@@ -41,6 +43,9 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
     setState({ status: 'connecting', candle: null, symbol: null, lastUpdate: null, attempt: 0 });
+    const toUi = latestEvery<{ candle: Candle; at: number }>(UI_EVERY_MS, ({ candle, at }) => {
+      if (!disposed) setState((s) => ({ ...s, status: 'live', candle, symbol, lastUpdate: at }));
+    });
 
     const connect = () => {
       if (disposed) return;
@@ -62,10 +67,11 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
         const candle = parseWsKline(String(ev.data), symbol);
         if (!candle) return;
         lastMsg = Date.now();
-        setState((s) => ({ ...s, status: 'live', candle, symbol, lastUpdate: lastMsg }));
+        toUi.push({ candle, at: lastMsg });
       };
       sock.onclose = () => {
         if (disposed || ws !== sock) return;
+        toUi.cancel();
         scheduleReconnect();
       };
       sock.onerror = () => sock.close();
@@ -97,6 +103,7 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
 
     return () => {
       disposed = true;
+      toUi.cancel();
       clearTimeout(retryTimer);
       clearInterval(watchdog);
       window.removeEventListener('online', onOnline);

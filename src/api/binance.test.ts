@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { BinanceError, clearCache, fetchMonthWithHistory, parseKline, type RawKline } from './binance';
+import { BinanceError, clearCache, fetchMonthWithHistory, parseFuturesSymbols, parseKline, type RawKline } from './binance';
 
 const DAY = 86_400_000;
 
@@ -54,11 +54,37 @@ describe('fetchMonthWithHistory', () => {
 describe('combined stream (live prices for other coins)', () => {
   it('builds one URL for several coins and reads wrapped messages', async () => {
     const { combinedKlineUrl, parseCombinedKline } = await import('./binanceWs');
-    expect(combinedKlineUrl(['BTCUSDT', 'SOLUSDT'], 'wss://data-stream.binance.vision/ws'))
-      .toBe('wss://data-stream.binance.vision/stream?streams=btcusdt@kline_1d/solusdt@kline_1d');
+    expect(combinedKlineUrl(['BTCUSDT', 'XAUUSDT'], 'wss://fstream.binance.com/market/ws'))
+      .toBe('wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1d/xauusdt@kline_1d');
     const t = Date.UTC(2026, 9, 4);
     const raw = JSON.stringify({ stream: 'btcusdt@kline_1d', data: { e: 'kline', E: 1, s: 'BTCUSDT', k: { t, T: t + DAY - 1, s: 'BTCUSDT', i: '1d', o: '60000', c: '60150', h: '60200', l: '59900', v: '5', x: false } } });
     expect(parseCombinedKline(raw)).toMatchObject({ symbol: 'BTCUSDT', candle: { close: 60150, live: true } });
     expect(parseCombinedKline('junk')).toBeNull();
+  });
+});
+
+describe('parseFuturesSymbols', () => {
+  const sym = (symbol: string, baseAsset: string, contractType = 'PERPETUAL', status = 'TRADING', quoteAsset = 'USDT') =>
+    ({ symbol, baseAsset, quoteAsset, contractType, status });
+  it('keeps trading USDT perpetuals (crypto and TradFi) and drops the rest', () => {
+    const list = parseFuturesSymbols({
+      symbols: [
+        sym('XAUUSDT', 'XAU', 'TRADIFI_PERPETUAL'),
+        sym('BTCUSDT', 'BTC'),
+        sym('1000SHIBUSDT', '1000SHIB'),
+        sym('TONUSDT', 'TON', 'PERPETUAL', 'SETTLING'),
+        sym('BTCUSDT_261225', 'BTC', 'CURRENT_QUARTER'),
+        sym('ETHUSDC', 'ETH', 'PERPETUAL', 'TRADING', 'USDC'),
+      ],
+    });
+    expect(list).toEqual([
+      { coin: '1000SHIB', kind: 'crypto' },
+      { coin: 'BTC', kind: 'crypto' },
+      { coin: 'XAU', kind: 'tradfi' },
+    ]);
+  });
+  it('copes with a missing or empty body', () => {
+    expect(parseFuturesSymbols(undefined)).toEqual([]);
+    expect(parseFuturesSymbols({})).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { PRESET_COINS, QUOTE, type CoinId } from '../lib/types';
 import { normalizeCoin } from '../lib/recentCoins';
+import { fetchFuturesSymbols, type FuturesSymbol } from '../api/binance';
 
 interface Props {
   value: CoinId;
@@ -11,11 +12,15 @@ interface Props {
   compact?: boolean;
 }
 
-type Option = { coin: CoinId; group: 'custom' | 'recent' | 'popular' };
+type Option = { coin: CoinId; group: 'custom' | 'recent' | 'popular' | 'futures' };
+
+/** How many "All futures" matches to list while typing (there are 700+ pairs). */
+const MAX_FUTURES_MATCHES = 40;
 
 /**
- * Searchable coin dropdown (ARIA combobox). Type to filter the list, or type any symbol and press Enter
- * to load it; it is saved to "Recent" only after Binance confirms the pair exists.
+ * Searchable coin dropdown (ARIA combobox). Type to filter Recent, Popular and every Binance USDⓈ-M perpetual
+ * (loaded from exchangeInfo the first time the list opens). If that list can't load, any typed symbol can still be
+ * loaded with Enter; it is saved to "Recent" only after Binance confirms the pair exists.
  */
 export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: Props) {
   const [open, setOpen] = useState(false);
@@ -25,6 +30,15 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const id = useId();
+  // Every tradable futures pair; null until loaded (or when loading failed, which falls back to "type and Enter").
+  const [futures, setFutures] = useState<FuturesSymbol[] | null>(null);
+  useEffect(() => {
+    if (!open || futures) return;
+    let alive = true;
+    fetchFuturesSymbols().then((list) => alive && setFutures(list), () => {});
+    return () => { alive = false; };
+  }, [open, futures]);
+  const kindOf = useMemo(() => new Map((futures ?? []).map((f) => [f.coin, f.kind])), [futures]);
   // The list is position: fixed under the trigger (so the market bar's overflow: hidden can't clip it). It's measured
   // when opening, before the first paint, and follows the trigger on scroll / resize (a phone keyboard opening
   // scrolls and resizes the page, so closing on those would shut the list the moment you tap it).
@@ -53,10 +67,20 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
     const match = (c: CoinId) => !needle || c.includes(needle);
     const rec = recent.filter(match).map((coin): Option => ({ coin, group: 'recent' }));
     const pop = PRESET_COINS.filter(match).map((coin): Option => ({ coin, group: 'popular' }));
-    const known = typed && (recent.includes(typed) || PRESET_COINS.includes(typed));
-    const custom: Option[] = typed && !known ? [{ coin: typed, group: 'custom' }] : [];
-    return [...custom, ...rec, ...pop];
-  }, [needle, typed, recent]);
+    const shown = new Set([...recent, ...PRESET_COINS]);
+    const all: Option[] = needle && futures
+      ? futures
+          .filter((f) => !shown.has(f.coin) && f.coin.includes(needle))
+          // Exact and prefix matches first: "XA" → XAU, XAG before PAXG.
+          .sort((a, b) => rank(a.coin, needle) - rank(b.coin, needle) || a.coin.localeCompare(b.coin))
+          .slice(0, MAX_FUTURES_MATCHES)
+          .map((f): Option => ({ coin: f.coin, group: 'futures' }))
+      : [];
+    // Without the futures list, offer whatever was typed; with it, only symbols that exist are offered.
+    const known = typed && (shown.has(typed) || (futures?.some((f) => f.coin === typed) ?? false));
+    const custom: Option[] = typed && !known && !futures ? [{ coin: typed, group: 'custom' }] : [];
+    return [...custom, ...rec, ...pop, ...all];
+  }, [needle, typed, recent, futures]);
 
   // Start on the current coin when opening, on the first match while typing.
   useEffect(() => {
@@ -142,7 +166,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
             aria-controls={listId}
             aria-autocomplete="list"
             aria-activedescendant={options[active] ? optId(active) : undefined}
-            placeholder="Search or type a symbol, e.g. WIF"
+            placeholder="Search futures, e.g. XAU or WIF"
             value={query}
             autoFocus
             spellCheck={false}
@@ -154,7 +178,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
             {options.map((o, i) => {
               const header =
                 o.group !== lastGroup
-                  ? { custom: 'Load from Binance', recent: 'Recent', popular: 'Popular' }[o.group]
+                  ? { custom: 'Load from Binance', recent: 'Recent', popular: 'Popular', futures: 'All futures' }[o.group]
                   : null;
               lastGroup = o.group;
               return (
@@ -171,6 +195,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
                     onClick={() => choose(o.coin)}
                   >
                     <span className="mono">{o.coin}<span className="muted"> / {QUOTE}</span></span>
+                    {kindOf.get(o.coin) === 'tradfi' && <span className="picker-tag">TradFi</span>}
                     {o.group === 'custom' && <span className="muted small">Press Enter</span>}
                     {o.coin === value && o.group !== 'custom' && (
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -183,7 +208,11 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
             })}
           </ul>
           {options.length === 0 && (
-            <div className="picker-hint">Symbols are 2–12 letters or digits, e.g. WIF or 1000SATS.</div>
+            <div className="picker-hint">
+              {futures && needle
+                ? `No Binance USDⓈ-M perpetual matches “${needle}”.`
+                : 'Symbols are 2–12 letters or digits, e.g. WIF or 1000SATS.'}
+            </div>
           )}
           <div className="picker-foot">
             <span className="muted small">Coins you load are kept in Recent on this browser.</span>
@@ -197,4 +226,11 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: 
       )}
     </div>
   );
+}
+
+/** 0 = exact, 1 = starts with, 2 = contains (also covers "SHIB" → 1000SHIB). */
+function rank(coin: string, needle: string): number {
+  if (coin === needle) return 0;
+  if (coin.startsWith(needle)) return 1;
+  return 2;
 }

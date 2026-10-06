@@ -5,7 +5,7 @@ const RESYNC_MS = 10 * 60_000;
 
 /**
  * A clock that ticks every second, plus the difference between Binance's server time and this device's clock
- * (measured from GET /api/v3/time, halfway through the round trip). `offset` is null until the first sync works;
+ * (measured from GET /fapi/v1/time, halfway through the round trip). `offset` is null until the first sync works;
  * then "Binance time" = Date.now() + offset.
  */
 export function useClock() {

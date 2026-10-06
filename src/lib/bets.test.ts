@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMinutes, applyTick, cancelOrder, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
+import { applyMinutes, applyTick, cancelOrder, openTotals, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
 import type { Candle } from './types';
 
 const MIN = 60_000;
@@ -509,5 +509,28 @@ describe('limit orders (set the entry price, fill later)', () => {
     const c = cancelOrder(b, placedAt + MIN);
     expect(parseBets(JSON.stringify([b, c]))).toHaveLength(2);
     expect(parseBets(JSON.stringify([{ ...b, type: 'stop' }]))).toHaveLength(0);
+  });
+});
+
+describe('wallet and positions stay in sync', () => {
+  it('open total = sum of each position\'s "≈ total if closed now", rounded per row like the table', () => {
+    const live = liveCandle(2015, 2015, 1990);
+    const a = createBet({ coin: 'ETH', side: 'high', qty: 1, live, rates: FUTURES_RATES, leverage: 10, now: placedAt }, []) as Bet;
+    const b = createBet({ coin: 'BTC', side: 'low', qty: 0.333, live: { ...live, close: 86000.123 }, rates: FUTURES_RATES, leverage: 10, now: placedAt }, []) as Bet;
+    const at = placedAt + 5 * MIN;
+    const prices: Record<string, number> = { ETH: 2031.37, BTC: 85911.77 };
+    const rows = [a, b].map((x) => Math.round(costsAt(x, prices[x.coin], at).net * 100) / 100);
+    const t = openTotals([a, b], (x) => prices[x.coin], at);
+    expect(t.unrealized).toBeCloseTo(rows[0] + rows[1], 10);
+    expect(t).toMatchObject({ priced: 2, unpriced: 0 });
+    // closing everything at those prices would move the wallet by exactly that much (to the cent)
+  });
+
+  it('skips waiting orders and closed positions, and counts positions still waiting for a price', () => {
+    const live = liveCandle(2015, 2015, 1990);
+    const open = createBet({ coin: 'ETH', side: 'high', qty: 1, live, now: placedAt }, []) as Bet;
+    const pending = createBet({ coin: 'ETH', side: 'low', qty: 1, limit: 2100, live, now: placedAt }, []) as Bet;
+    const t = openTotals([open, pending], () => null, placedAt + MIN);
+    expect(t).toMatchObject({ unrealized: 0, priced: 0, unpriced: 1 });
   });
 });

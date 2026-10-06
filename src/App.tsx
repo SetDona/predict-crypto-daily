@@ -161,7 +161,7 @@ export default function App() {
           </div>
           <div className="header-actions">
             <HeaderClock />
-            <WalletButton bets={wallet.bets} start={wallet.start} onOpen={() => setWalletOpen(true)} />
+            <WalletButton bets={wallet.bets} start={wallet.start} liveByCoin={liveByCoin} onOpen={() => setWalletOpen(true)} />
           </div>
         </header>
 

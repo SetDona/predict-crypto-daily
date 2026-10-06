@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_START, costsAt, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice } from '../lib/bets';
+import { DEFAULT_START, costsAt, livePriceOf, openTotals, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice, type OpenTotals, type WalletSummary } from '../lib/bets';
 import { fmtBalance, fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty, fmtUsd, formatMoney } from '../lib/format';
 import { formatDayUTC } from '../lib/dates';
 import { GREEN, RED } from '../lib/colors';
@@ -9,15 +9,35 @@ import { CostLine, pctRate, REASON } from './Positions';
 
 const tone = (v: number) => (v > 0 ? GREEN : v < 0 ? RED : undefined);
 
-/** Header button: the wallet balance (starting balance + settled results) and how many are still open. */
-export function WalletButton({ bets, start, onOpen }: { bets: Bet[]; start: number; onOpen: () => void }) {
+/**
+ * The wallet's three numbers, like Binance, all from the same calculation as My Positions:
+ * - balance: start + closed results (what's actually settled)
+ * - open: the open positions' "≈ total if closed now", the sum of the Total column
+ * - equity = balance + open: what the wallet would hold if everything were closed now
+ */
+export function walletNow(bets: Bet[], start: number, liveByCoin: Record<string, LivePrice>): { s: WalletSummary; open: OpenTotals; equity: number } {
   const s = summarize(bets, start);
+  const open = openTotals(bets, (b) => livePriceOf(b, liveByCoin));
+  return { s, open, equity: Math.round((s.balance + open.unrealized) * 100) / 100 };
+}
+
+/** Header button: equity (balance + open positions now), and the open positions' result next to it. */
+export function WalletButton({ bets, start, liveByCoin, onOpen }: { bets: Bet[]; start: number; liveByCoin: Record<string, LivePrice>; onOpen: () => void }) {
+  const { s, open, equity } = walletNow(bets, start, liveByCoin);
+  const hasOpen = s.open > 0;
+  const tip = hasOpen
+    ? `Balance ${fmtBalance(s.balance)} (closed trades) ${open.unrealized >= 0 ? '+' : '−'} open positions ≈ ${fmtBalance(Math.abs(open.unrealized))} = ${fmtBalance(equity)} if you closed everything now. Available ${fmtBalance(s.available)}.`
+    : `Balance ${fmtBalance(s.balance)} · started at ${fmtBalance(start)} · result ${formatMoney(s.pnl)}`;
   return (
-    <button type="button" className="wallet-btn" onClick={onOpen} aria-haspopup="dialog"
-      title={`Started at ${fmtBalance(start)} · result ${formatMoney(s.pnl)}`}>
+    <button type="button" className="wallet-btn" onClick={onOpen} aria-haspopup="dialog" title={tip}>
       <span className="wallet-label">Wallet</span>
-      <span className="mono wallet-balance" style={{ color: tone(s.pnl) }}>{fmtBalance(s.balance)}</span>
-      {s.open + s.pending > 0 && <span className="wallet-open">{s.open > 0 ? `${s.open} open` : ''}{s.open > 0 && s.pending > 0 ? ' · ' : ''}{s.pending > 0 ? `${s.pending} waiting` : ''}</span>}
+      <span className="mono wallet-balance" style={{ color: tone(equity - start) }}>{hasOpen && open.priced > 0 ? '≈ ' : ''}{fmtBalance(equity)}</span>
+      {s.open + s.pending > 0 && (
+        <span className="wallet-open">
+          {hasOpen ? <>{s.open} open{open.priced > 0 && <> <span className="mono" style={{ color: tone(open.unrealized) }}>{fmtMoneyDiff(open.unrealized, 100)}</span></>}</> : ''}
+          {hasOpen && s.pending > 0 ? ' · ' : ''}{s.pending > 0 ? `${s.pending} waiting` : ''}
+        </span>
+      )}
     </button>
   );
 }
@@ -66,7 +86,7 @@ export function WalletDrawer(props: {
 
   const coins = useMemo(() => [...new Set(bets.map((b) => b.coin))].sort(), [bets]);
   const shown = coinFilter === 'all' ? bets : bets.filter((b) => b.coin === coinFilter);
-  const total = summarize(bets, start);
+  const { s: total, open: openNow, equity } = walletNow(bets, start, liveByCoin);
   const s = summarize(shown);
   const open = shown.filter((b) => b.status === 'open').sort((a, b) => b.placedAt - a.placedAt);
   const settled = shown.filter((b) => b.status === 'settled').sort((a, b) => (b.settledAt ?? 0) - (a.settledAt ?? 0));
@@ -102,11 +122,18 @@ export function WalletDrawer(props: {
           </button>
         </div>
 
-        <div className="drawer-balance mono">{fmtBalance(total.balance)}</div>
+        {/* Equity = balance (closed trades) + open positions now; the same numbers as the header and My Positions. */}
+        <div className="drawer-balance mono" style={{ color: tone(equity - start) }}>{total.open > 0 && openNow.priced > 0 ? '≈ ' : ''}{fmtBalance(equity)}</div>
         <div className="drawer-stats small">
-          <span className="mono" style={{ color: tone(total.pnl) }}>{formatMoney(total.pnl)}</span>
+          <span className="mono" style={{ color: tone(equity - start) }}>{formatMoney(equity - start)}</span>
           <span className="muted"> since {startedAt ? `reset on ${fmtLocalDateTime(startedAt)}` : 'start'} · started with {fmtBalance(start)}</span>
         </div>
+        <dl className="wallet-breakdown small">
+          <div><dt>Balance <span className="dim">closed trades</span></dt><dd className="mono">{fmtBalance(total.balance)}</dd></div>
+          <div><dt>Open positions <span className="dim">≈ if closed now</span></dt>
+            <dd className="mono" style={{ color: tone(openNow.unrealized) }}>{total.open ? fmtMoneyDiff(openNow.unrealized, 100) : '—'}{openNow.unpriced > 0 && <span className="dim"> +{openNow.unpriced} waiting for a price</span>}</dd></div>
+          <div className="wallet-breakdown-total"><dt>= If you closed everything now</dt><dd className="mono">{fmtBalance(equity)}</dd></div>
+        </dl>
         <div className="drawer-stats muted small">
           Available <span className="mono">{fmtBalance(total.available)}</span> · in margin <span className="mono">{fmtBalance(total.inUse)}</span>
         </div>
@@ -258,8 +285,9 @@ function CostSettingsForm({ costs, setCosts }: { costs: CostSettings; setCosts: 
         })}
       </div>
       <p className="muted small cost-help">
-        High = long, Low = short. Taker to open and to close at the day end or early; maker when the target fills (a limit
-        take-profit). Funding at 00:00, 08:00 and 16:00 UTC on entry × amount: longs pay, shorts receive when it’s positive.
+        Buy = long, Sell = short. Taker to open a market order and to close at the day end, at the SL or early; maker to
+        open a limit order and when the TP fills. Funding at 00:00, 08:00 and 16:00 UTC on entry × amount: longs pay,
+        shorts receive when it’s positive.
         The real funding rate changes every 8 h; this uses a fixed one. Changes apply to new predictions only.
         {!isDefault && (
           <>

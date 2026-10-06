@@ -461,6 +461,38 @@ export function closeBet(b: Bet, price: number, now: number = Date.now()): Bet {
   return settle(b, price, now, 'manual');
 }
 
+/** The live price to value an open position at: its coin's live candle, only if it's the position's own day. */
+export function livePriceOf(b: Pick<Bet, 'coin' | 'dayOpen'>, liveByCoin: Record<string, LivePrice>): number | null {
+  const lp = liveByCoin[b.coin];
+  return lp && lp.candle.openTime === b.dayOpen ? lp.candle.close : null;
+}
+
+export interface OpenTotals {
+  /**
+   * Sum of the open positions' "≈ total if closed now" (price move − fee open − fee close at taker ± funding so far),
+   * each rounded to the cent first: exactly the sum of the Total column in My Positions.
+   */
+  unrealized: number;
+  /** Open positions valued / still waiting for a live price (their total isn't in `unrealized` yet). */
+  priced: number;
+  unpriced: number;
+}
+
+/** What the open positions would add to the wallet if all were closed now. Waiting limit orders add nothing. */
+export function openTotals(bets: Bet[], priceOf: (b: Bet) => number | null, now: number = Date.now()): OpenTotals {
+  let unrealized = 0;
+  let priced = 0;
+  let unpriced = 0;
+  for (const b of bets) {
+    if (b.status !== 'open') continue;
+    const p = priceOf(b);
+    if (p == null) { unpriced++; continue; }
+    unrealized += round2(costsAt(b, p, now).net);
+    priced++;
+  }
+  return { unrealized: round2(unrealized), priced, unpriced };
+}
+
 export interface WalletSummary {
   /** Starting balance + the sum of settled results. */
   balance: number;

@@ -1,6 +1,8 @@
 import { memo, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
-import type { Bet, LivePrice } from '../lib/bets';
+import { livePriceOf, openTotals, type Bet, type LivePrice } from '../lib/bets';
+import { fmtMoneyDiff } from '../lib/format';
+import { GREEN, RED } from '../lib/colors';
 import { Positions, loadView, saveView, type PositionsView } from './Positions';
 import { ViewToggle } from './ViewToggle';
 import { OrderHistory } from './OrderHistory';
@@ -29,6 +31,8 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
   // Open positions and waiting limit orders; closed and cancelled ones are in Order History.
   const open = bets.filter((b) => b.status === 'open' || b.status === 'pending').sort((a, b) => b.placedAt - a.placedAt);
   const closedCount = bets.length - open.length;
+  // The open positions' total: the same number the wallet shows as "Open positions" (sum of the Total column).
+  const openNow = openTotals(open, (b) => livePriceOf(b, liveByCoin));
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: 'open', label: 'My Positions', count: open.length },
     { id: 'history', label: 'Order History', count: closedCount },
@@ -45,6 +49,11 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
             </button>
           ))}
         </div>
+        {tab === 'open' && openNow.priced > 0 && (
+          <span className="pos-sum small" title="Sum of the Total column: what your open positions would add to the wallet if you closed them all now. The wallet shows the same number.">
+            Open total <span className="mono" style={{ color: openNow.unrealized > 0 ? GREEN : openNow.unrealized < 0 ? RED : undefined }}>≈ {fmtMoneyDiff(openNow.unrealized, 100)}</span>
+          </span>
+        )}
         <ViewToggle view={view} onChange={(v) => { setView(v); saveView(v); }} />
       </div>
       <div id="pos-panel" role="tabpanel" aria-labelledby={`pos-tab-${tab}`}>

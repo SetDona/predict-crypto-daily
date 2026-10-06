@@ -474,3 +474,13 @@ button, select, input { font: inherit; }
 /* Why "Create Order" is disabled, or what just happened: directly under the button. */
 .ticket-alert { line-height: 1.45; margin-top: -4px; }
 .link-btn.inline-link { min-height: 0; padding: 0; font-size: inherit; text-decoration: underline; }
+
+/* Wallet breakdown (drawer): balance + open positions = if closed now */
+.wallet-breakdown { display: grid; gap: 4px; margin: 4px 0 2px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg); }
+.wallet-breakdown > div { display: flex; justify-content: space-between; gap: 12px; }
+.wallet-breakdown dt { color: var(--muted); }
+.wallet-breakdown dd { margin: 0; }
+.wallet-breakdown-total { padding-top: 4px; border-top: 1px solid var(--grid); font-weight: 600; }
+.wallet-breakdown-total dt { color: var(--text-2); }
+/* Open total next to the positions tabs */
+.pos-sum { margin-left: auto; margin-right: 8px; color: var(--muted); }

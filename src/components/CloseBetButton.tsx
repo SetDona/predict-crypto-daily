@@ -77,3 +77,64 @@ export function CloseBetButton({ b, livePrice, onClose }: {
     </span>
   );
 }
+
+/**
+ * "Close all": every open position at market, after a confirm step showing how many and the expected total (the
+ * same "≈ if closed now" sum the wallet and the Open total show, closing fees included). Waiting limit orders are
+ * not touched (like Binance's Close All Positions); they keep their own Cancel. A close that fails (e.g. no price)
+ * is reported by coin and leaves that position open.
+ */
+export function CloseAllButton({ open, expected, waiting, livePriceOf, onClose }: {
+  /** Open positions (not waiting orders). */
+  open: Bet[];
+  /** ≈ total if all are closed now, or null while some have no price yet. */
+  expected: number | null;
+  /** Waiting limit orders, which stay. */
+  waiting: number;
+  livePriceOf: (b: Bet) => number | null;
+  onClose: (id: string, livePrice: number | null) => Promise<string | null>;
+}) {
+  const [step, setStep] = useState<'idle' | 'confirm' | 'busy'>('idle');
+  const [result, setResult] = useState<{ text: string; ok: boolean } | null>(null);
+  if (open.length === 0 && !result) return null;
+
+  const confirm = async () => {
+    setStep('busy');
+    const list = open;
+    const errors = await Promise.all(list.map((b) => onClose(b.id, livePriceOf(b)).catch(() => 'Something went wrong.')));
+    const failed = list.map((b, i) => ({ b, err: errors[i] })).filter((x) => x.err);
+    const done = list.length - failed.length;
+    setResult(failed.length
+      ? { ok: false, text: `${done} closed, ${failed.length} still open: ${failed.map((x) => `${x.b.coin} ${x.b.side === 'high' ? 'Buy' : 'Sell'} (${x.err})`).join('; ')}` }
+      : { ok: true, text: `Closed ${done} position${done === 1 ? '' : 's'}.` });
+    setStep('idle');
+  };
+
+  if (step === 'idle') {
+    return (
+      <span className="close-confirm close-all">
+        {open.length > 0 && (
+          <button type="button" className="close-bet" onClick={() => { setResult(null); setStep('confirm'); }}
+            aria-label={`Close all ${open.length} open positions now`}>
+            Close all
+          </button>
+        )}
+        {result && <span className={`small ${result.ok ? 'ok-text' : 'warn-text'}`} role="status">{result.text}</span>}
+      </span>
+    );
+  }
+  const n = open.length;
+  return (
+    <span className="close-confirm close-all" role="group" aria-label="Confirm closing all positions">
+      <span className="small">
+        Close {n} position{n === 1 ? '' : 's'} at market
+        {expected != null ? <> → <strong style={{ color: expected >= 0 ? GREEN : RED }}>≈ {fmtMoneyDiff(expected, 100)}</strong> after closing fees</> : null}?
+        {waiting > 0 && <span className="muted"> {waiting} waiting order{waiting === 1 ? '' : 's'} stay{waiting === 1 ? 's' : ''}.</span>}
+      </span>
+      <button type="button" className="close-bet danger" onClick={confirm} disabled={step === 'busy'}>
+        {step === 'busy' ? 'Closing…' : `Close ${n}`}
+      </button>
+      <button type="button" className="close-bet" onClick={() => setStep('idle')} disabled={step === 'busy'}>Cancel</button>
+    </span>
+  );
+}

@@ -6,6 +6,7 @@ import { GREEN, RED } from '../lib/colors';
 import { Positions, loadView, saveView, type PositionsView } from './Positions';
 import { ViewToggle } from './ViewToggle';
 import { OrderHistory } from './OrderHistory';
+import { CloseAllButton } from './CloseBetButton';
 
 type Tab = 'open' | 'history';
 
@@ -31,6 +32,8 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
   // Open positions and waiting limit orders; closed and cancelled ones are in Order History.
   const open = bets.filter((b) => b.status === 'open' || b.status === 'pending').sort((a, b) => b.placedAt - a.placedAt);
   const closedCount = bets.length - open.length;
+  // Positions that are filled (Close all closes these; waiting limit orders stay).
+  const openOnly = open.filter((b) => b.status === 'open');
   // The open positions' total: the same number the wallet shows as "Open positions" (sum of the Total column).
   const openNow = openTotals(open, (b) => livePriceOf(b, liveByCoin));
   const tabs: { id: Tab; label: string; count: number }[] = [
@@ -53,6 +56,15 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
           <span className="pos-sum small" title="Sum of the Total column: what your open positions would add to the wallet if you closed them all now. The wallet shows the same number.">
             Open total <span className="mono" style={{ color: openNow.unrealized > 0 ? GREEN : openNow.unrealized < 0 ? RED : undefined }}>≈ {fmtMoneyDiff(openNow.unrealized, 100)}</span>
           </span>
+        )}
+        {tab === 'open' && (
+          <CloseAllButton
+            open={openOnly}
+            expected={openNow.unpriced ? null : openNow.unrealized}
+            waiting={open.length - openOnly.length}
+            livePriceOf={(b) => livePriceOf(b, liveByCoin)}
+            onClose={onCloseBet}
+          />
         )}
         <ViewToggle view={view} onChange={(v) => { setView(v); saveView(v); }} />
       </div>

@@ -553,3 +553,9 @@ button.cal-cell:hover:not(:disabled) { border-color: var(--muted); }
 .hit-roe { font-size: 13px; font-weight: 600; }
 .hit-calc { font-size: 12px; }
 .hit-calc > span { white-space: nowrap; }
+
+/* Close all (My Positions header): sits between the Open total and List / Grid; its confirm text may wrap. */
+.positions-card .bets-head .pos-tabs { margin-right: auto; }
+.pos-sum { margin-left: 0; }
+.close-all { white-space: normal; flex-wrap: wrap; justify-content: flex-end; }
+.close-all > .small { max-width: 520px; }

@@ -8,7 +8,7 @@ import {
 import { DAY_MS, MONTH_NAMES } from '../lib/dates';
 import { dateFormat, fmtLocalTime, fmtMoneyDiff, localZoneLabel, numFormat } from '../lib/format';
 import { alpha, GREEN, RED } from '../lib/colors';
-import { Positions, loadView, tone } from './Positions';
+import { Positions, tone, type PositionsView } from './Positions';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DAY_TITLE = dateFormat({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -30,15 +30,16 @@ function tint(net: number, maxAbs: number): string | undefined {
 
 /**
  * P/L calendar: one cell per UTC day of the month with the day's TP and SL totals (how many, and their net result)
- * and the day's net over every closed position. Click a day for its positions. Months page with ‹ ›; the address
- * keeps the month (#/calendar/2026-10).
+ * and the day's net over every closed position. Click a day for its positions. Months page with ‹ ›.
+ * Shown as the Calendar tab of the positions card (MyPositions), which owns the month and the List / Grid choice.
  */
-export function CalendarPage({ bets, month, onMonth, coin, liveByCoin, onSelectCoin, onCloseBet, onCancelOrder, onEdit }: {
+export function CalendarPage({ bets, month, onMonth, coin, view, liveByCoin, onSelectCoin, onCloseBet, onCancelOrder, onEdit }: {
   bets: Bet[];
-  /** From the address; null = this month. */
+  /** null = this month. */
   month: YearMonth | null;
   onMonth: (m: YearMonth | null) => void;
   coin: CoinId;
+  view: PositionsView;
   liveByCoin: Record<string, LivePrice>;
   onSelectCoin: (coin: CoinId) => void;
   onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
@@ -83,8 +84,8 @@ export function CalendarPage({ bets, month, onMonth, coin, liveByCoin, onSelectC
   };
 
   return (
-    <div className="cal-page">
-      <section className="card cal-card" aria-label="P/L calendar">
+    <div className="cal-tab">
+      <section className="cal-card" aria-label="P/L calendar">
         <div className="cal-head">
           <div className="cal-month">
             <button type="button" className="icon-btn" onClick={() => go(-1)} disabled={!canPrev} aria-label="Previous month">‹</button>
@@ -152,7 +153,7 @@ export function CalendarPage({ bets, month, onMonth, coin, liveByCoin, onSelectC
         </p>
       </section>
 
-      <section className="card cal-detail" aria-label="Day details">
+      <section className="cal-detail" aria-label="Day details">
         {sel == null ? (
           <p className="muted small bets-empty">No closed positions in {MONTH_NAMES[ym.month - 1]}. Days fill in as positions hit their TP or SL, settle at the day close, or you close them.</p>
         ) : (
@@ -169,7 +170,7 @@ export function CalendarPage({ bets, month, onMonth, coin, liveByCoin, onSelectC
             {selBets.length === 0 ? (
               <p className="muted small bets-empty">No closed positions on this day{coinF !== 'all' ? ` for ${coinF}` : ''}.</p>
             ) : (
-              <Positions bets={selBets} coin={coin} view={loadView()} liveByCoin={liveByCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEdit} onSelectCoin={onSelectCoin} />
+              <Positions bets={selBets} coin={coin} view={view} liveByCoin={liveByCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEdit} onSelectCoin={onSelectCoin} />
             )}
           </>
         )}

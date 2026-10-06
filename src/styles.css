@@ -485,15 +485,10 @@ button, select, input { font: inherit; }
 /* Open total next to the positions tabs */
 .pos-sum { margin-left: auto; margin-right: 8px; color: var(--muted); }
 
-/* Page nav (header): Trade | Calendar */
-.main-nav { margin-right: auto; }
-.main-nav .seg-btn { display: inline-flex; align-items: center; text-decoration: none; }
-.main-nav .seg-btn[aria-current='page'] { background: var(--border-strong); color: var(--text); }
-.main-nav .seg-btn:not([aria-current='page']):hover { color: var(--text-2); }
-
-/* P/L calendar */
-.cal-page { display: flex; flex-direction: column; gap: 20px; }
-.cal-card, .cal-detail { padding: 20px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* P/L calendar (Calendar tab of the positions card) */
+.cal-tab { display: flex; flex-direction: column; gap: 20px; }
+.cal-card, .cal-detail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.cal-detail { padding-top: 18px; border-top: 1px solid var(--grid); }
 .cal-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; }
 .cal-month { display: flex; align-items: center; gap: 8px; }
 .cal-title { margin: 0; min-width: 170px; text-align: center; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
@@ -529,8 +524,10 @@ button.cal-cell:hover:not(:disabled) { border-color: var(--muted); }
   .cal-short { display: inline; }
 }
 @media (max-width: 640px) {
-  .cal-card, .cal-detail { padding: 14px; }
   .cal-title { min-width: 0; font-size: 17px; }
+  /* Three positions tabs on one line */
+  .positions-card .pos-tabs { width: 100%; }
+  .pos-tabs .seg-btn { flex: 1; justify-content: center; white-space: nowrap; padding-inline: 6px; font-size: 13px; }
   .cal-row { gap: 3px; }
   .cal-grid { gap: 3px; }
   .cal-wd { padding: 0 2px 2px; font-size: 10px; text-align: center; }

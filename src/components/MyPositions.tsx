@@ -7,13 +7,16 @@ import { Positions, loadView, saveView, type PositionsView } from './Positions';
 import { ViewToggle } from './ViewToggle';
 import { OrderHistory } from './OrderHistory';
 import { CloseAllButton } from './CloseBetButton';
+import { CalendarPage } from './CalendarPage';
+import { calendarFromHash } from '../lib/coinRoute';
+import type { YearMonth } from '../lib/calendar';
 
-type Tab = 'open' | 'history';
+type Tab = 'open' | 'history' | 'calendar';
 
 /**
- * The positions card below the chart and the ticket, with two tabs: open positions (all coins, newest first)
- * and Order History (closed ones, with filters and totals). List / Grid applies to both.
- * An old #/history link opens straight on the Order History tab (read before the address is rewritten to the coin).
+ * The positions card below the chart and the ticket, with three tabs: open positions (all coins, newest first),
+ * Order History (closed ones, with filters and totals) and Calendar (P/L per day). List / Grid applies to all three.
+ * An old #/history or #/calendar[/YYYY-MM] link opens straight on that tab (read before the address is rewritten to the coin).
  */
 export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, onCloseBet, onCancelOrder, onEditBet, onSelectCoin }: {
   bets: Bet[];
@@ -27,7 +30,9 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
   /** Switch the dashboard to a coin (clicking a coin in the table). */
   onSelectCoin: (coin: CoinId) => void;
 }) {
-  const [tab, setTab] = useState<Tab>(() => (/^#\/?history/.test(window.location.hash) ? 'history' : 'open'));
+  const [tab, setTab] = useState<Tab>(() => (/^#\/?history/i.test(window.location.hash) ? 'history' : calendarFromHash(window.location.hash) ? 'calendar' : 'open'));
+  // The calendar's month (null = this month); kept while you switch tabs.
+  const [month, setMonth] = useState<YearMonth | null>(() => calendarFromHash(window.location.hash)?.month ?? null);
   const [view, setView] = useState<PositionsView>(() => loadView());
   // Open positions and waiting limit orders; closed and cancelled ones are in Order History.
   const open = bets.filter((b) => b.status === 'open' || b.status === 'pending').sort((a, b) => b.placedAt - a.placedAt);
@@ -39,6 +44,7 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: 'open', label: 'My Positions', count: open.length },
     { id: 'history', label: 'Order History', count: closedCount },
+    { id: 'calendar', label: 'Calendar', count: 0 },
   ];
 
   return (
@@ -69,7 +75,9 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
         <ViewToggle view={view} onChange={(v) => { setView(v); saveView(v); }} />
       </div>
       <div id="pos-panel" role="tabpanel" aria-labelledby={`pos-tab-${tab}`}>
-        {tab === 'history' ? (
+        {tab === 'calendar' ? (
+          <CalendarPage bets={bets} month={month} onMonth={setMonth} coin={coin} view={view} liveByCoin={liveByCoin} onSelectCoin={onSelectCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEditBet} />
+        ) : tab === 'history' ? (
           <OrderHistory bets={bets} coin={coin} view={view} liveByCoin={liveByCoin} onSelectCoin={onSelectCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEditBet} />
         ) : open.length === 0 ? (
           <p className="muted small bets-empty">No open positions or waiting orders. Closed ones are in Order History.</p>

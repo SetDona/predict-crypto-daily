@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
 import {
-  type Bet, type LivePrice, checkTpSl, costsAt, fundingCount, FUNDING_PERIOD_MS, openFeeOf, openRateOf, stopPrice, targetPrice,
+  type Bet, type LivePrice, checkTpSl, costsAt, distanceForNet, hitInputOf, hitPreview, roundTripFees, fundingCount, FUNDING_PERIOD_MS, openFeeOf, openRateOf, stopPrice, targetPrice,
 } from '../lib/bets';
 import { numFormat, fmtBalance, fmtDuration, fmtLocalDateTime, fmtLocalTime, fmtMoneyDiff, fmtPrice, fmtQty } from '../lib/format';
 import { GREEN, RED } from '../lib/colors';
@@ -218,15 +218,15 @@ function positionModel(b: Bet, price: LivePrice | null) {
     lines: [
       { label: 'Entry price', value: fmtPrice(b.entry) },
       ...(tp != null && b.target
-        ? [{ label: `TP ${up ? '+' : '−'}${b.target}`, value: fmtPrice(tp) }, { label: 'Win at TP (before fees)', value: fmtMoneyDiff(b.target * b.qty, 100) }]
+        ? [{ label: 'TP price', value: fmtPrice(tp) }, { label: 'Result at TP (after fees)', value: fmtMoneyDiff(hitPreview(hitInputOf(b), 'tp', b.target).net, 100) }]
         : [{ label: 'TP', value: 'none' }]),
-      ...(sp != null
-        ? [{ label: `SL ${up ? '−' : '+'}${b.sl}`, value: fmtPrice(sp), space: true }, { label: 'Loss at SL (before fees)', value: fmtMoneyDiff(-(b.sl ?? 0) * b.qty, 100) }]
+      ...(sp != null && b.sl
+        ? [{ label: 'SL price', value: fmtPrice(sp), space: true }, { label: 'Result at SL (after fees)', value: fmtMoneyDiff(hitPreview(hitInputOf(b), 'sl', b.sl).net, 100) }]
         : [{ label: 'SL', value: 'none', space: true }]),
       ...(b.liqPrice ? [{ label: `Liquidation (${b.leverage}×)`, value: fmtPrice(b.liqPrice), space: true }] : []),
     ],
-    note: !open ? undefined
-      : b.target || b.sl ? 'Not reached by the day close? It settles at the close price.'
+    note: !open ? (b.target || b.sl ? 'Results at TP / SL are before funding.' : undefined)
+      : b.target || b.sl ? 'Results at TP / SL are before funding. Not reached by the day close? It settles at the close price.'
       : 'No TP or SL: it runs until you close it, it’s liquidated, or the day closes (then it settles at the close price).',
   };
 
@@ -424,13 +424,14 @@ function SideChip({ b, label }: { b: Bet; label?: boolean }) {
 }
 
 function Levels({ b, m, editing, onToggleEdit }: Pick<ItemProps, 'b' | 'm' | 'editing' | 'onToggleEdit'>) {
-  const up = b.side === 'high';
   return (
     <span className="levels">
       <CalcTip title={m.levelsTip.title} lines={m.levelsTip.lines} note={m.levelsTip.note}>
         <span className="levels-text mono">
-          <span style={{ color: b.target ? GREEN : undefined }} className={b.target ? undefined : 'levels-sl'}>TP {b.target ? `${up ? '+' : '−'}${b.target}` : '—'}</span>
-          <span className="levels-sl" style={{ color: b.sl ? RED : undefined }}>SL {b.sl ? `${up ? '−' : '+'}${b.sl}` : '—'}</span>
+          <span style={{ color: b.target ? tone(hitPreview(hitInputOf(b), 'tp', b.target).net) : undefined }} className={b.target ? undefined : 'levels-sl'}>
+            TP {b.target ? fmtMoneyDiff(hitPreview(hitInputOf(b), 'tp', b.target).net, 100) : '—'}
+          </span>
+          <span className="levels-sl" style={{ color: b.sl ? RED : undefined }}>SL {b.sl ? fmtMoneyDiff(hitPreview(hitInputOf(b), 'sl', b.sl).net, 100) : '—'}</span>
         </span>
       </CalcTip>
       {(m.open || m.pending) && <EditButton b={b} editing={editing} onToggleEdit={onToggleEdit} />}
@@ -564,22 +565,30 @@ function PositionCard(p: ItemProps) {
 
 function TpSlEditor({ b, price, onSave, onCancel }: { b: Bet; price: LivePrice | null; onSave: ItemProps['onSave']; onCancel: () => void }) {
   const id = useId();
-  const up = b.side === 'high';
-  const [tp, setTp] = useState(b.target ? String(b.target) : '');
-  const [sl, setSl] = useState(b.sl ? String(b.sl) : '');
+  // TP / SL in dollars after fees, like the order ticket: start from what the current levels net.
+  const hin = hitInputOf(b);
+  const [tp, setTp] = useState(b.target ? String(Math.round(hitPreview(hin, 'tp', b.target).net * 100) / 100) : '');
+  const [sl, setSl] = useState(b.sl ? String(Math.round(-hitPreview(hin, 'sl', b.sl).net * 100) / 100) : '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setError(null), [tp, sl]);
 
   const live = price && price.candle.openTime === b.dayOpen && price.fresh ? price.candle.close : null;
-  const t = tp.trim() === '' ? undefined : Number(tp);
-  const s = sl.trim() === '' ? undefined : Number(sl);
+  const tUsd = tp.trim() === '' ? undefined : Number(tp);
+  const sUsd = sl.trim() === '' ? undefined : Number(sl);
+  // $ → price distance from this position's entry (with its own amount and fees).
+  const t = tUsd !== undefined ? distanceForNet(hin, 'tp', tUsd) ?? undefined : undefined;
+  const s = sUsd !== undefined ? distanceForNet(hin, 'sl', sUsd) ?? undefined : undefined;
+  const badUsd = tUsd !== undefined && !(tUsd > 0) ? 'Enter a TP profit above $0, or leave it empty for none.'
+    : sUsd !== undefined && !(sUsd > 0) ? 'Enter an SL loss above $0, or leave it empty for none.'
+    : sUsd !== undefined && s === undefined ? `An SL loss must be more than the fees alone (${fmtMoneyDiff(roundTripFees(hin, 'sl'), 100).slice(1)}).`
+    : null;
   // A waiting limit order's levels only have to be on the right side of its limit price.
-  const check = live == null ? 'Waiting for the live price…'
+  const check = badUsd ?? (live == null ? 'Waiting for the live price…'
     : b.status === 'pending' ? checkTpSl(b.side, b.entry, t, s, b.entry, b.liqPrice, 'the limit price')
-    : checkTpSl(b.side, b.entry, t, s, live, b.liqPrice);
-  const tpPrice = t ? (up ? b.entry + t : b.entry - t) : null;
-  const slPrice = s ? (up ? b.entry - s : b.entry + s) : null;
+    : checkTpSl(b.side, b.entry, t, s, live, b.liqPrice));
+  const tpHit = t ? hitPreview(hin, 'tp', t) : null;
+  const slHit = s ? hitPreview(hin, 'sl', s) : null;
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -593,18 +602,18 @@ function TpSlEditor({ b, price, onSave, onCancel }: { b: Bet; price: LivePrice |
   return (
     <form className="tpsl-editor" onSubmit={save} aria-label={`Edit TP/SL of ${b.coin}`}>
       <label className="predict-field" htmlFor={`${id}-tp`}>
-        <span className="muted small">TP {up ? '+' : '−'}</span>
+        <span className="muted small">TP profit $</span>
         <input id={`${id}-tp`} className="predict-input mono" type="number" inputMode="decimal" min="0" step="any" value={tp} placeholder="none" onChange={(e) => setTp(e.target.value)} />
       </label>
       <label className="predict-field" htmlFor={`${id}-sl`}>
-        <span className="muted small">SL {up ? '−' : '+'}</span>
+        <span className="muted small">SL loss $</span>
         <input id={`${id}-sl`} className="predict-input mono" type="number" inputMode="decimal" min="0" step="any" value={sl} placeholder="none" onChange={(e) => setSl(e.target.value)} />
       </label>
       <div className="tpsl-info small">
         <span className="muted">
           Entry {fmtPrice(b.entry)} · now {live != null ? fmtPrice(live) : '—'}
-          {tpPrice != null && t! > 0 ? <> · TP <span style={{ color: GREEN }}>{fmtPrice(tpPrice)} ({fmtMoneyDiff(t! * b.qty, 100)})</span></> : <> · no TP</>}
-          {slPrice != null && s! > 0 ? <> · SL <span style={{ color: RED }}>{fmtPrice(slPrice)} ({fmtMoneyDiff(-s! * b.qty, 100)})</span></> : <> · no SL</>}
+          {tpHit ? <> · TP at <span style={{ color: GREEN }}>{fmtPrice(tpHit.price)} ({fmtMoneyDiff(tpHit.net, 100)})</span></> : <> · no TP</>}
+          {slHit ? <> · SL at <span style={{ color: RED }}>{fmtPrice(slHit.price)} ({fmtMoneyDiff(slHit.net, 100)})</span></> : <> · no SL</>}
           {b.liqPrice ? <> · liq {fmtPrice(b.liqPrice)}</> : null}
         </span>
         {(error ?? check) && <span className="warn-text" role="alert">{error ?? check}</span>}

@@ -218,6 +218,83 @@ function liquidate(b: Bet, at: number): Bet {
   return { ...b, status: 'settled', exitPrice: b.liqPrice, settledAt: at, reason: 'liquidated', pnl: round2(-margin - fees + funding), ...breakdown };
 }
 
+/** What placing an order would mean if its TP or SL is hit (the order ticket's preview). */
+export interface HitInput {
+  side: BetSide;
+  entry: number;
+  qty: number;
+  leverage: number;
+  /** Fee rate to open (taker for market, maker for limit), 0 without fees. */
+  openRate: number;
+  /** Fee rates, or null when fees are off. */
+  rates: CostRates | null;
+}
+
+export interface HitPreview {
+  /** Price the TP / SL sits at. */
+  price: number;
+  /** Price move × amount, before costs (+ for a TP, − for an SL). */
+  gross: number;
+  /** Opening fee + closing fee (≥ 0). */
+  fees: number;
+  /** gross − fees: what the wallet gets (before funding, which depends on how long it stays open). */
+  net: number;
+  /** Isolated margin this position locks: entry × amount ÷ leverage. */
+  margin: number;
+  /** net ÷ margin (e.g. 0.2 = +20% of the margin); null without margin. */
+  roe: number | null;
+}
+
+/**
+ * The result if a TP or SL `distance` away from the entry is hit, the same way settlement counts it: a TP fills as
+ * maker at its price, an SL as taker (stop-market). Funding is left out (it depends on the time it stays open).
+ */
+export function hitPreview(o: HitInput, kind: 'tp' | 'sl', distance: number): HitPreview {
+  const up = (o.side === 'high') === (kind === 'tp');
+  const price = up ? o.entry + distance : o.entry - distance;
+  const gross = o.qty * distance * (kind === 'tp' ? 1 : -1);
+  const exitRate = o.rates ? (kind === 'tp' ? o.rates.maker : o.rates.taker) : 0;
+  const fees = o.qty * (o.entry * o.openRate + price * exitRate);
+  const margin = o.leverage > 0 ? (o.entry * o.qty) / o.leverage : 0;
+  const net = gross - fees;
+  return { price, gross, fees, net, margin, roe: margin > 0 ? net / margin : null };
+}
+
+/**
+ * TP / SL entered in dollars: the price distance at which a TP nets +`usd`, or an SL nets −`usd`, after the opening
+ * and closing fees (before funding), the same way settlement counts it. null when that's impossible: an SL loss no
+ * bigger than the fees alone, or a non-positive amount.
+ *
+ * With q = amount, E = entry, x = exit fee rate, d = distance, and the exit price E ± d:
+ *   TP: q·d − q·E·(open + x) ∓ q·d·x = usd    →  d = (usd/q + E·(open + x)) ÷ (1 ∓ x)
+ *   SL: −q·d − q·E·(open + x) ∓ q·d·x = −usd  →  d = (usd/q − E·(open + x)) ÷ (1 ± x)
+ * (upper sign when the exit is above the entry: a Buy's TP, a Sell's SL).
+ */
+export function distanceForNet(o: HitInput, kind: 'tp' | 'sl', usd: number): number | null {
+  if (!(usd > 0) || !(o.qty > 0) || !(o.entry > 0)) return null;
+  const x = o.rates ? (kind === 'tp' ? o.rates.maker : o.rates.taker) : 0;
+  const exitUp = (o.side === 'high') === (kind === 'tp');
+  const fx = exitUp ? x : -x; // exit fee per $1 of distance
+  const fixed = o.entry * (o.openRate + x); // both fees per coin, at the entry price
+  const d = kind === 'tp' ? (usd / o.qty + fixed) / (1 - fx) : (usd / o.qty - fixed) / (1 + fx);
+  return d > 0 && Number.isFinite(d) ? d : null;
+}
+
+/** Fees to open and close at about the entry price: an SL in dollars must be bigger than this. */
+export const roundTripFees = (o: Pick<HitInput, 'entry' | 'qty' | 'openRate' | 'rates'>, kind: 'tp' | 'sl') =>
+  o.qty * o.entry * (o.openRate + (o.rates ? (kind === 'tp' ? o.rates.maker : o.rates.taker) : 0));
+
+/** The order-ticket input for a position's stored TP / SL distance: what it nets in dollars (2 decimals). */
+export function netForDistance(o: HitInput, kind: 'tp' | 'sl', distance: number): number {
+  return Math.round(Math.abs(hitPreview(o, kind, distance).net) * 100) / 100;
+}
+
+/** A placed position's preview inputs (its own entry, amount, leverage and fee rates). */
+export const hitInputOf = (b: Bet): HitInput => ({
+  side: b.side, entry: b.entry, qty: b.qty, leverage: b.leverage ?? 1,
+  openRate: b.rates ? openRateOf(b, b.rates) : 0, rates: b.rates ?? null,
+});
+
 /** Stop-loss price: a Buy stops out below the entry, a Sell above it. */
 export const stopPrice = (b: Pick<Bet, 'side' | 'entry' | 'sl'>): number | null =>
   b.sl ? (b.side === 'high' ? b.entry - b.sl : b.entry + b.sl) : null;

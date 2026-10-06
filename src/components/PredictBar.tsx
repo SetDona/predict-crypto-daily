@@ -1,8 +1,7 @@
 import { memo, useEffect, useId, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
-import { type Bet, type BetSide, type CostSettings, checkTpSl, LEVERAGE_CHOICES, liquidationPrice, targetPrice } from '../lib/bets';
+import { type Bet, type BetSide, type CostSettings, type HitPreview, checkTpSl, distanceForNet, hitPreview, LEVERAGE_CHOICES, liquidationPrice, roundTripFees } from '../lib/bets';
 import { fmtBalance, fmtPct, fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty } from '../lib/format';
-import { GREEN, RED } from '../lib/colors';
 import { pctRate, tone } from './Positions';
 
 /**
@@ -51,35 +50,41 @@ export const PredictBar = memo(function PredictBar(props: {
     if (used[side] && !used[side === 'high' ? 'low' : 'high']) setSide(side === 'high' ? 'low' : 'high');
   }, [used.high, used.low, side]);
 
-  // Only the amount is required; TP and SL are optional (empty = none).
-  const t = target.trim() === '' ? undefined : Number(target);
+  // Only the amount is required; TP and SL are optional (empty = none). Both are entered in DOLLARS: the profit you
+  // want at the TP and the most you accept to lose at the SL, after fees. They become price distances below.
+  const tUsd = target.trim() === '' ? undefined : Number(target);
   const q = Number(qty);
-  const s = sl.trim() === '' ? undefined : Number(sl);
+  const sUsd = sl.trim() === '' ? undefined : Number(sl);
   const lp = price.trim() === '' ? undefined : Number(price);
-  const valid = q > 0 && (t === undefined || t > 0) && (s === undefined || s > 0) && (!isLimit || (lp !== undefined && lp > 0));
   const now = live?.close ?? null;
   // Entry: the live price for a market order, your price for a limit order.
   const entry = isLimit ? (lp && lp > 0 ? lp : null) : now;
   const r = costs.on ? costs.rates : null;
   // Opening fee rate: a limit order rests on the book until the price comes to it (maker); a market order is taker.
   const openRate = r ? (isLimit ? r.maker : r.taker) : 0;
+  const hitIn = entry && q > 0 ? { side, entry, qty: q, leverage, openRate, rates: r } : null;
+  // $ → price distance from the entry (what the engine stores): where the position nets exactly that much.
+  const t = hitIn && tUsd !== undefined ? distanceForNet(hitIn, 'tp', tUsd) ?? undefined : undefined;
+  const s = hitIn && sUsd !== undefined ? distanceForNet(hitIn, 'sl', sUsd) ?? undefined : undefined;
+  // An SL in dollars has to be bigger than the fees alone (you pay those even if the price doesn't move).
+  const slFees = hitIn ? roundTripFees(hitIn, 'sl') : 0;
+  const slTooSmall = hitIn != null && sUsd !== undefined && sUsd > 0 && s === undefined;
+  const valid = q > 0 && (tUsd === undefined || (tUsd > 0 && t !== undefined)) && (sUsd === undefined || (sUsd > 0 && s !== undefined))
+    && (!isLimit || (lp !== undefined && lp > 0));
   // Where the limit sits against the price now, and whether it's on the right side (a Buy below, a Sell above).
   const limitGap = isLimit && entry && now ? (entry - now) / now : null;
   const limitWrongSide = limitGap != null && (side === 'high' ? limitGap >= 0 : limitGap <= 0);
   const setLimitPct = (pct: number) => now && setPrice(String(+(now * (1 + pct)).toPrecision(6)));
-  const preview = entry && valid ? (() => {
-    const tp = targetPrice({ side, entry, target: t });
-    return {
-      tp,
-      win: tp != null && t ? q * t : null,
-      // Win at the TP after the taker fee to open and the maker fee on the TP fill (before funding).
-      netWin: tp != null && t && r ? q * t - q * (entry * openRate + tp * r.maker) : null,
-      // Funding per 8 h: longs pay and shorts receive when the rate is positive.
-      funding: r ? q * entry * r.funding * (side === 'high' ? -1 : 1) : null,
-      // SL: a stop-market order, so taker on the way out.
-      sl: s ? { price: side === 'high' ? entry - s : entry + s, loss: -q * s, netLoss: r ? -q * s - q * (entry * openRate + (side === 'high' ? entry - s : entry + s) * r.taker) : null } : null,
-    };
-  })() : null;
+  // What a TP / SL hit would pay (the same math settlement uses), as soon as the entry and an amount are known.
+  const hits = {
+    tp: hitIn && t && t > 0 ? hitPreview(hitIn, 'tp', t) : null,
+    sl: hitIn && s && s > 0 ? hitPreview(hitIn, 'sl', s) : null,
+  };
+  // Funding per 8 h: longs pay and shorts receive when the rate is positive.
+  const funding = hitIn && r ? q * entry! * r.funding * (side === 'high' ? -1 : 1) : null;
+  const preview = entry && valid;
+  // Why the TP / SL result can't be shown yet.
+  const missing = !entry ? (isLimit ? 'Enter the limit price to see the result.' : 'Waiting for the live price…') : 'Enter an amount to see the result.';
   // Isolated margin: what this bet would lock, where it gets liquidated, and whether it fits the balance.
   const lev = entry && q > 0 ? (() => {
     const margin = (q * entry) / leverage;
@@ -99,7 +104,9 @@ export const PredictBar = memo(function PredictBar(props: {
     : !live || !liveFresh ? 'Waiting for the live price…'
     : bothUsed ? `You have an open Buy and Sell on ${coin}. Close one (or wait for it to end) to open another.`
     : used[side] ? `You already have an open ${side === 'high' ? 'Buy' : 'Sell'} on ${coin}.` : null;
-  const levelError = limitWrongSide
+  const levelError = slTooSmall
+    ? `An SL of ${fmtBalance(sUsd!)} is less than the fees alone (${fmtBalance(slFees)} to open and close). Enter a bigger loss, or no SL.`
+    : limitWrongSide
     ? `A ${side === 'high' ? 'Buy' : 'Sell'} limit must be ${side === 'high' ? 'below' : 'above'} the price now (${fmtPrice(now!)}), or it would fill at once. Use Market for that.`
     : entry && valid ? checkTpSl(side, entry, t, s, entry, lev && lev.liq > 0 ? lev.liq : undefined, isLimit ? 'the limit price' : 'the price now') : null;
   const blocked = !!reason || !valid || !!lev?.tooMuch || !!levelError;
@@ -110,7 +117,7 @@ export const PredictBar = memo(function PredictBar(props: {
     const err = onPlace(side, t, q, s, isLimit ? lp : undefined);
     if (err) setMsg({ text: err, ok: false });
     else {
-      const levels = `${t ? ` · TP ${side === 'high' ? '+' : '−'}${t}` : ''}${s ? ` · SL ${side === 'high' ? '−' : '+'}${s}` : ''}`;
+      const levels = `${hits.tp ? ` · TP ${fmtPrice(hits.tp.price)} (${fmtMoneyDiff(hits.tp.net, 100)})` : ''}${hits.sl ? ` · SL ${fmtPrice(hits.sl.price)} (${fmtMoneyDiff(hits.sl.net, 100)})` : ''}`;
       setMsg({
         text: isLimit
           ? `Limit order placed: ${side === 'high' ? 'Buy' : 'Sell'} ${fmtQty(q, coin)} at ${fmtPrice(entry!)}${levels}. It waits for the price until ${fmtLocalDateTime(live!.closeTime + 1)}.`
@@ -208,13 +215,13 @@ export const PredictBar = memo(function PredictBar(props: {
             </div>
           )}
           <label className="predict-field" htmlFor={`${id}-t`}>
-            <span className="field-label">TP {side === 'high' ? '+' : '−'} <span className="dim">optional</span></span>
+            <span className="field-label">TP profit $ <span className="dim">optional</span></span>
             <input id={`${id}-t`} className="predict-input mono" inputMode="decimal" type="number" min="0" step="any" value={target}
-              disabled={bothUsed} placeholder={typical ? `none · typ. ${side === 'high' ? typical.high : typical.low}` : 'none'}
+              disabled={bothUsed} placeholder={typical && q > 0 ? `none · typ. ${+(q * (side === 'high' ? typical.high : typical.low)).toPrecision(2)}` : 'none'}
               onChange={(e) => setTarget(e.target.value)} />
           </label>
           <label className="predict-field" htmlFor={`${id}-s`}>
-            <span className="field-label">SL {side === 'high' ? '−' : '+'} <span className="dim">optional</span></span>
+            <span className="field-label">SL loss $ <span className="dim">optional</span></span>
             <input id={`${id}-s`} className="predict-input mono" inputMode="decimal" type="number" min="0" step="any" value={sl}
               disabled={bothUsed} placeholder="none" onChange={(e) => setSl(e.target.value)} />
           </label>
@@ -232,6 +239,12 @@ export const PredictBar = memo(function PredictBar(props: {
           </label>
           <button type="submit" className={`place-btn ${side}`} disabled={blocked}>{isLimit ? 'Place Limit Order' : 'Create Order'}</button>
         </div>
+        {((tUsd ?? 0) > 0 || ((sUsd ?? 0) > 0 && !slTooSmall)) && (
+          <div className="hit-panel" aria-live="polite">
+            {(tUsd ?? 0) > 0 ? <HitBox kind="tp" hit={hits.tp} entry={entry} missing={missing} /> : null}
+            {(sUsd ?? 0) > 0 && !slTooSmall ? <HitBox kind="sl" hit={hits.sl} entry={entry} missing={missing} /> : null}
+          </div>
+        )}
         {alert && <div className="ticket-alert small" role="status" aria-live="polite">{alert}</div>}
 
         <dl className="ticket-summary">
@@ -239,13 +252,7 @@ export const PredictBar = memo(function PredictBar(props: {
           <div><dt>Margin</dt><dd className="mono">{lev ? <>{fmtBalance(lev.margin)} <span className="dim">{leverage}×</span></> : dash}</dd></div>
           <div><dt>Liq. price</dt><dd className="mono">{lev ? (lev.liq > 0 ? <>{fmtPrice(lev.liq)} <span className="dim">{fmtPct(lev.liqPct)}</span></> : 'none') : dash}</dd></div>
           <div><dt>Fee open{r ? <span className="dim"> · {isLimit ? 'maker' : 'taker'}</span> : null}</dt><dd className="mono">{lev && r ? fmtMoneyDiff(-lev.fee, 100) : dash}</dd></div>
-          <div><dt>Win at TP</dt><dd className="mono">{preview?.win != null
-            ? <><span style={{ color: GREEN }}>{fmtMoneyDiff(preview.win, 100)}</span>{preview.netWin != null && <span className="dim"> {fmtMoneyDiff(preview.netWin, 100)} net</span>}</>
-            : preview ? <span className="muted">no TP</span> : dash}</dd></div>
-          <div><dt>Loss at SL</dt><dd className="mono">{preview?.sl
-            ? <><span style={{ color: RED }}>{fmtMoneyDiff(preview.sl.loss, 100)}</span>{preview.sl.netLoss != null && <span className="dim"> {fmtMoneyDiff(preview.sl.netLoss, 100)} net</span>}</>
-            : preview ? <span className="muted">no SL</span> : dash}</dd></div>
-          <div><dt>Funding / 8 h</dt><dd className="mono">{preview?.funding != null ? <span style={{ color: tone(preview.funding) }}>{fmtMoneyDiff(preview.funding, 100)}</span> : dash}</dd></div>
+          <div><dt>Funding / 8 h</dt><dd className="mono">{funding != null ? <span style={{ color: tone(funding) }}>{fmtMoneyDiff(funding, 100)}</span> : dash}</dd></div>
           <div><dt>Available</dt><dd className="mono" style={{ color: lev?.tooMuch ? '#f0883e' : undefined }}>{fmtBalance(available)}</dd></div>
         </dl>
         <div className="predict-note small">{note}</div>
@@ -254,6 +261,38 @@ export const PredictBar = memo(function PredictBar(props: {
     </section>
   );
 });
+
+/**
+ * "If the TP / SL is hit": the price it sits at (and how far that is), what the wallet gets after both fees (the
+ * dollars you typed), and that as a % of the margin, so leverage shows: the same dollars are a bigger % of a smaller margin.
+ */
+function HitBox({ kind, hit, entry, missing }: { kind: 'tp' | 'sl'; hit: HitPreview | null; entry: number | null; missing: string }) {
+  const label = kind === 'tp' ? 'If TP hits' : 'If SL hits';
+  if (!hit || !entry) {
+    return (
+      <div className={`hit-box ${kind}`}>
+        <div className="hit-head"><span className="hit-label">{label}</span></div>
+        <div className="muted small">{missing}</div>
+      </div>
+    );
+  }
+  const move = (hit.price - entry) / entry;
+  return (
+    <div className={`hit-box ${kind}`}>
+      <div className="hit-head">
+        <span className="hit-label">{label}</span>
+        <span className="mono small">at {fmtPrice(hit.price)} <span className="dim">{fmtPct(move)}</span></span>
+      </div>
+      <div className="hit-main">
+        <span className="hit-net mono" style={{ color: tone(hit.net) }}>{fmtMoneyDiff(hit.net, 100)}</span>
+        {hit.roe != null && <span className="hit-roe mono" style={{ color: tone(hit.net) }}>{fmtPct(hit.roe)} <span className="dim">of margin</span></span>}
+      </div>
+      <div className="hit-calc dim small mono">
+        <span>move {fmtMoneyDiff(hit.gross, 100)}</span> · <span>fees {fmtMoneyDiff(-hit.fees, 100)}</span> · <span>margin {fmtBalance(hit.margin)}</span> · <span>before funding</span>
+      </div>
+    </div>
+  );
+}
 
 // ---- order type (remembered per browser) ----
 type OrderType = 'limit' | 'market';

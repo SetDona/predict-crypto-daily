@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_START, costsAt, livePriceOf, openTotals, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice, type OpenTotals, type WalletSummary } from '../lib/bets';
+import { DEFAULT_START, costsAt, hitInputOf, hitPreview, livePriceOf, openTotals, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice, type OpenTotals, type WalletSummary } from '../lib/bets';
 import { fmtBalance, fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty, fmtUsd, formatMoney } from '../lib/format';
 import { formatDayUTC } from '../lib/dates';
 import { GREEN, RED } from '../lib/colors';
@@ -169,7 +169,7 @@ export function WalletDrawer(props: {
               return (
                 <li key={b.id} className="bet-row">
                   <div className="bet-main">
-                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'Buy' : 'Sell'}{b.target ? ` · TP ${b.side === 'high' ? '+' : '−'}${b.target}` : ''}</span>
+                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'Buy' : 'Sell'}{b.target ? ` · TP ${fmtMoneyDiff(hitPreview(hitInputOf(b), 'tp', b.target).net, 100)}` : ''}</span>
                     <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)}){b.leverage ? ` · ${b.leverage}×` : ''}</span> <StatusBadge b={b} />
                   </div>
                   <div className="bet-sub muted mono">
@@ -197,7 +197,7 @@ export function WalletDrawer(props: {
                 <li key={b.id} className="bet-row">
                   <div className="bet-main">
                     <span className="muted">{formatDayUTC(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), false)}</span>{' '}
-                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'Buy' : 'Sell'}{b.target ? ` · TP ${b.side === 'high' ? '+' : '−'}${b.target}` : ''}</span>
+                    <strong>{b.coin}</strong> <span className="mono">{b.side === 'high' ? 'Buy' : 'Sell'}{b.target ? ` · TP ${fmtMoneyDiff(hitPreview(hitInputOf(b), 'tp', b.target).net, 100)}` : ''}</span>
                     <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)})</span> <StatusBadge b={b} />
                   </div>
                   <div className="bet-sub muted mono">

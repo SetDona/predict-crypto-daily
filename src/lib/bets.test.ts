@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMinutes, applyTick, cancelOrder, openTotals, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
+import { applyMinutes, applyTick, cancelOrder, distanceForNet, hitInputOf, hitPreview, netForDistance, roundTripFees, openTotals, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
 import type { Candle } from './types';
 
 const MIN = 60_000;
@@ -532,5 +532,90 @@ describe('wallet and positions stay in sync', () => {
     const pending = createBet({ coin: 'ETH', side: 'low', qty: 1, limit: 2100, live, now: placedAt }, []) as Bet;
     const t = openTotals([open, pending], () => null, placedAt + MIN);
     expect(t).toMatchObject({ unrealized: 0, priced: 0, unpriced: 1 });
+  });
+});
+
+describe('hitPreview (the ticket’s TP / SL result)', () => {
+  const r = FUTURES_RATES; // taker 0.05%, maker 0.02%
+  const buy = { side: 'high' as const, entry: 2000, qty: 1, leverage: 10, openRate: r.taker, rates: r };
+
+  it('Buy TP +50: price 2050, +$50 move, fees open taker + TP maker, % of the $200 margin', () => {
+    const h = hitPreview(buy, 'tp', 50);
+    expect(h.price).toBe(2050);
+    expect(h.gross).toBe(50);
+    expect(h.fees).toBeCloseTo(2000 * 0.0005 + 2050 * 0.0002, 10); // 1 + 0.41
+    expect(h.net).toBeCloseTo(48.59, 10);
+    expect(h.margin).toBe(200);
+    expect(h.roe).toBeCloseTo(48.59 / 200, 10);
+  });
+
+  it('Buy SL 25: price 1975, −$25 move, SL exits as taker', () => {
+    const h = hitPreview(buy, 'sl', 25);
+    expect(h.price).toBe(1975);
+    expect(h.gross).toBe(-25);
+    expect(h.net).toBeCloseTo(-25 - (1 + 1975 * 0.0005), 10);
+    expect(h.roe! < 0).toBe(true);
+  });
+
+  it('Sell mirrors: TP below the entry, SL above', () => {
+    const sell = { ...buy, side: 'low' as const };
+    expect(hitPreview(sell, 'tp', 50).price).toBe(1950);
+    expect(hitPreview(sell, 'sl', 25).price).toBe(2025);
+    expect(hitPreview(sell, 'tp', 50).gross).toBe(50);
+  });
+
+  it('matches what settlement pays at the TP (before funding)', () => {
+    const b = createBet({ coin: 'ETH', side: 'high', target: 50, qty: 1, live: liveCandle(2000, 2000, 2000), rates: r, leverage: 10, now: placedAt }, []);
+    if ('error' in b) throw new Error(b.error);
+    const settled = applyMinutes(b, [minute(placedAt + 30_000, 2051, 1999, 2040)], placedAt + 2 * MIN);
+    const h = hitPreview({ ...buy, entry: b.entry }, 'tp', 50);
+    expect(settled.reason).toBe('target');
+    expect(settled.pnl).toBeCloseTo(h.net, 2);
+  });
+
+  it('without fees the net is the move', () => {
+    expect(hitPreview({ ...buy, openRate: 0, rates: null }, 'tp', 10).net).toBe(10);
+  });
+
+  it('distanceForNet: TP $40 on 0.05 BTC is a $40 net, not a $40 price move (the user’s example)', () => {
+    const sell = { side: 'low' as const, entry: 85_968, qty: 0.05, leverage: 10, openRate: r.taker, rates: r };
+    // The old meaning: a 40 move on 0.05 BTC is $2 before fees, and the fees (~$3) make it a loss.
+    expect(hitPreview(sell, 'tp', 40).net).toBeCloseTo(-1.01, 2);
+    // Now: $40 → the distance that nets exactly $40 after both fees.
+    const d = distanceForNet(sell, 'tp', 40)!;
+    expect(d).toBeGreaterThan(800); // 40 / 0.05 = 800, plus the fees
+    expect(hitPreview(sell, 'tp', d).net).toBeCloseTo(40, 8);
+    expect(hitPreview(sell, 'tp', d).price).toBeCloseTo(85_968 - d, 8);
+  });
+
+  it('distanceForNet round-trips for every side and kind, with and without fees', () => {
+    for (const side of ['high', 'low'] as const) {
+      for (const rates of [r, null]) {
+        const o = { ...buy, side, rates, openRate: rates ? r.taker : 0 };
+        expect(hitPreview(o, 'tp', distanceForNet(o, 'tp', 25)!).net).toBeCloseTo(25, 8);
+        expect(hitPreview(o, 'sl', distanceForNet(o, 'sl', 25)!).net).toBeCloseTo(-25, 8);
+        expect(netForDistance(o, 'tp', distanceForNet(o, 'tp', 12.34)!)).toBe(12.34);
+        expect(netForDistance(o, 'sl', distanceForNet(o, 'sl', 12.34)!)).toBe(12.34);
+      }
+    }
+  });
+
+  it('distanceForNet: an SL no bigger than the fees is impossible; 0 / negative is null', () => {
+    const fees = roundTripFees(buy, 'sl'); // 1 × 2000 × (0.05% + 0.05%) = $2
+    expect(fees).toBeCloseTo(2, 10);
+    expect(distanceForNet(buy, 'sl', 1.99)).toBeNull();
+    expect(distanceForNet(buy, 'sl', 2.5)).toBeGreaterThan(0);
+    expect(distanceForNet(buy, 'tp', 0)).toBeNull();
+    expect(distanceForNet(buy, 'tp', -5)).toBeNull();
+    expect(distanceForNet({ ...buy, qty: 0 }, 'tp', 5)).toBeNull();
+  });
+
+  it('a TP placed in dollars pays that amount when settlement hits it', () => {
+    const d = distanceForNet({ ...buy, entry: 2000 }, 'tp', 40)!;
+    const b = createBet({ coin: 'ETH', side: 'high', target: d, qty: 1, live: liveCandle(2000, 2000, 2000), rates: r, leverage: 10, now: placedAt }, []);
+    if ('error' in b) throw new Error(b.error);
+    const out = applyMinutes(b, [minute(placedAt + 30_000, 2000 + d + 1, 1999, 2040)], placedAt + 2 * MIN);
+    expect(out).toMatchObject({ status: 'settled', reason: 'target', pnl: 40 });
+    expect(netForDistance(hitInputOf(b), 'tp', b.target!)).toBe(40);
   });
 });

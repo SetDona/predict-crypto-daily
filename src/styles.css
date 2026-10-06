@@ -379,7 +379,7 @@ button, select, input { font: inherit; }
 .place-btn.low { background: #f85149; }
 .place-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .ticket-summary {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin: 0;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0;
   border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; background: var(--border-strong);
 }
 .ticket-summary > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; background: var(--bg); min-width: 0; }
@@ -540,3 +540,16 @@ button.cal-cell:hover:not(:disabled) { border-color: var(--muted); }
   .cal-count .cal-short { display: none; }
   .cal-net { font-size: 11px; }
 }
+
+/* Order ticket: what a TP / SL hit would pay (after fees, and as a % of the margin). */
+.hit-panel { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.hit-box { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); min-width: 0; }
+.hit-box.tp { border-left: 3px solid #3fb950; }
+.hit-box.sl { border-left: 3px solid #f85149; }
+.hit-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.hit-label { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.hit-main { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.hit-net { font-size: 20px; font-weight: 600; }
+.hit-roe { font-size: 13px; font-weight: 600; }
+.hit-calc { font-size: 12px; }
+.hit-calc > span { white-space: nowrap; }

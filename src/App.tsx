@@ -3,6 +3,7 @@ import { ModeSwitch, type ControlsValue } from './components/Controls';
 import { CoinPicker } from './components/CoinPicker';
 import { Summary } from './components/Summary';
 import { MyPositions } from './components/MyPositions';
+import { CalendarPage } from './components/CalendarPage';
 import { HeaderClock } from './components/HeaderClock';
 import { PriceChart } from './components/PriceChart';
 import { PredictBar } from './components/PredictBar';
@@ -14,6 +15,7 @@ import { ChartSkeleton } from './components/Skeletons';
 import { useLiveKline } from './hooks/useLiveKline';
 import { useRecentDays } from './hooks/useRecentDays';
 import { useCoinRoute } from './hooks/useCoinRoute';
+import { calendarHash, coinHash } from './lib/coinRoute';
 import { useOlderDays } from './hooks/useOlderDays';
 import { mergeLiveCandles } from './lib/live';
 import { forecastTomorrow, type Forecast } from './lib/forecast';
@@ -28,13 +30,14 @@ const MAX_DAYS = 1000;
 const PREFETCH_DAYS = 30;
 
 export default function App() {
-  // The coin is in the address (#/BTC): bookmarkable, shareable, Back / Forward switch coins.
-  const [coin, goCoin] = useCoinRoute('ETH');
+  // The page and the coin are in the address (#/BTC, #/calendar): bookmarkable, shareable, Back / Forward switch them.
+  const route = useCoinRoute('ETH');
+  const { coin, goCoin, page } = route;
   const [mode, setMode] = useState<GraphMode>('candle');
   const ctl: ControlsValue = { coin, mode };
   useEffect(() => {
-    document.title = `${coin}/${QUOTE} · Crypto Daily`;
-  }, [coin]);
+    document.title = page === 'calendar' ? 'P/L Calendar · Crypto Daily' : `${coin}/${QUOTE} · Crypto Daily`;
+  }, [coin, page]);
   // The active day, by its open time (not its index), so it stays put when a new day starts or the coin changes.
   // The day the pointer is on in the chart (its open time); the market bar shows it, or today when null.
   const [hoverTime, setHoverTime] = useState<number | null>(null);
@@ -159,6 +162,10 @@ export default function App() {
               <div className="muted small">Binance · daily candles (1D)</div>
             </div>
           </div>
+          <nav className="segmented main-nav" aria-label="Pages">
+            <a className="seg-btn" href={coinHash(coin)} aria-current={page === 'trade' ? 'page' : undefined}>Trade</a>
+            <a className="seg-btn" href={calendarHash()} aria-current={page === 'calendar' ? 'page' : undefined}>Calendar</a>
+          </nav>
           <div className="header-actions">
             <HeaderClock />
             <WalletButton bets={wallet.bets} start={wallet.start} liveByCoin={liveByCoin} onOpen={() => setWalletOpen(true)} />
@@ -166,6 +173,19 @@ export default function App() {
         </header>
 
 
+        {page === 'calendar' ? (
+          <CalendarPage
+            bets={wallet.bets}
+            month={route.month}
+            onMonth={route.setMonth}
+            coin={ctl.coin}
+            liveByCoin={liveByCoin}
+            onSelectCoin={selectCoin}
+            onCloseBet={wallet.closeNow}
+            onCancelOrder={wallet.cancelNow}
+            onEdit={wallet.editNow}
+          />
+        ) : (<>
         {/* Body: controls, summary and chart on the left; the order ticket on the right, the same height (stacked below 1100px). My Positions is a full-width row below. */}
         <div className="dash-body">
           <div className="dash-main">
@@ -242,6 +262,7 @@ export default function App() {
           onEditBet={wallet.editNow}
           onSelectCoin={selectCoin}
         />
+        </>)}
 
         {walletOpen && (
           <WalletDrawer

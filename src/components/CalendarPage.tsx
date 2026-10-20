@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Candle, CoinId } from '../lib/types';
 import type { Bet, LivePrice } from '../lib/bets';
 import {
-  compareMonth, dailyTotals, emptyDay, monthCells, monthOf, shiftMonth, sumDays,
+  compareMonth, dailyTotals, emptyDay, monthCells, monthOf, shiftMonth, sumDays, tradeDay,
   type DayTotals, type YearMonth,
 } from '../lib/calendar';
 import { DAY_MS, MONTH_NAMES } from '../lib/dates';
@@ -59,7 +59,7 @@ export function CalendarPage({ bets, month, onMonth, coin, view, liveByCoin, onS
   const days = useMemo(() => dailyTotals(picked), [picked]);
 
   // The oldest month with a closed position (‹ stops there; you can't page before your first trade).
-  const firstMonth = useMemo(() => (closed.length ? monthOf(Math.min(...closed.map((b) => b.dayOpen))) : thisMonth), [closed]);
+  const firstMonth = useMemo(() => (closed.length ? monthOf(Math.min(...closed.map(tradeDay))) : thisMonth), [closed]);
   const canPrev = compareMonth(ym, firstMonth) > 0;
 
   const cells = monthCells(ym);
@@ -73,7 +73,7 @@ export function CalendarPage({ bets, month, onMonth, coin, view, liveByCoin, onS
   const selected = inThisGrid ? clicked : isThisMonth && days.has(today) ? today : inMonth.length ? inMonth[inMonth.length - 1].dayOpen : null;
   const sel = selected != null ? days.get(selected) ?? emptyDay(selected) : null;
   const selBets = useMemo(
-    () => (selected == null ? [] : picked.filter((b) => b.dayOpen === selected).sort((a, b) => (b.settledAt ?? 0) - (a.settledAt ?? 0))),
+    () => (selected == null ? [] : picked.filter((b) => tradeDay(b) === selected).sort((a, b) => (b.settledAt ?? 0) - (a.settledAt ?? 0))),
     [picked, selected],
   );
 
@@ -155,7 +155,7 @@ export function CalendarPage({ bets, month, onMonth, coin, view, liveByCoin, onS
 
       <section className="cal-detail" aria-label="Day details">
         {sel == null ? (
-          <p className="muted small bets-empty">No closed positions in {MONTH_NAMES[ym.month - 1]}. Days fill in as positions hit their TP or SL, settle at the day close, or you close them.</p>
+          <p className="muted small bets-empty">No closed positions in {MONTH_NAMES[ym.month - 1]}. Days fill in as positions hit their TP or SL, are liquidated, or you close them.</p>
         ) : (
           <>
             <div className="cal-detail-head">

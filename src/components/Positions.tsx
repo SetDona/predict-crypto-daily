@@ -71,7 +71,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
   const pending = b.status === 'pending';
   const inactive = pending || b.status === 'cancelled';
   const up = b.side === 'high';
-  const live = price && price.candle.openTime === b.dayOpen ? price.candle : null;
+  const live = price && price.candle.openTime >= b.dayOpen ? price.candle : null;
   const livePrice = live?.close ?? null;
   const openFee = openFeeOf(b);
   const tp = targetPrice(b);
@@ -114,13 +114,14 @@ function positionModel(b: Bet, price: LivePrice | null) {
         : b.reason !== 'liquidated' ? [{ label: 'Position value at exit', value: fmtBalance(exit * b.qty) }] : []),
       ...(open && tp != null ? [{ label: `Fee close at the TP instead (maker ${pctRate(r.maker)})`, value: fmtMoneyDiff(-cents(tp * b.qty * r.maker), 100) }] : []),
     ];
-    const times = [0, 8, 16].map((h) => fmtLocalTime(b.dayOpen + h * 3_600_000)).join(', ');
+    const dayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+    const times = [0, 8, 16].map((h) => fmtLocalTime(dayStart + h * 3_600_000)).join(', ');
     const fundingNote = `Funding is charged at 00:00, 08:00 and 16:00 UTC (${times} your time) while a position is open; with a positive rate a Buy (long) pays and a Sell (short) receives.`;
     if (!open) {
       const closeNote = b.reason === 'liquidated' ? 'A liquidation has no closing trade of yours, so no fee close; the margin is lost instead (see Total).'
         : exitMaker ? 'The TP filled as a limit order, so the fee close is at the cheaper maker rate.'
         : b.reason === 'stop' ? 'The SL triggered a market order, so the fee close is at the taker rate.'
-        : b.reason === 'manual' ? 'You closed it with a market order (taker).' : 'Closed at the end of the day with a market order (taker).';
+        : b.reason === 'manual' ? 'You closed it with a market order (taker).' : 'Closed at the end of the day with a market order (taker); positions no longer do this.';
       return { title: `Fees · ${REASON[b.reason ?? 'close']}`, lines: parts, note: `${closeNote} ${fundingNote}` };
     }
     return {
@@ -131,9 +132,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
         const next = (Math.floor(t / FUNDING_PERIOD_MS) + 1) * FUNDING_PERIOD_MS;
         return [
           ...parts,
-          next <= b.dayClose
-            ? { label: `Next funding · ${fmtLocalTime(next)}`, value: countdown(next - t) }
-            : { label: 'No more funding before the day close', value: fmtLocalTime(b.dayClose + 1) },
+          { label: `Next funding · ${fmtLocalDateTime(next)}`, value: countdown(next - t) },
         ];
       },
       note: `An estimate: the fee close isn’t charged yet; it’s charged when the position closes, at the price then (maker if the TP fills, taker otherwise). ${fundingNote}`,
@@ -226,8 +225,8 @@ function positionModel(b: Bet, price: LivePrice | null) {
       ...(b.liqPrice ? [{ label: `Liquidation (${b.leverage}×)`, value: fmtPrice(b.liqPrice), space: true }] : []),
     ],
     note: !open ? (b.target || b.sl ? 'Results at TP / SL are before funding.' : undefined)
-      : b.target || b.sl ? 'Results at TP / SL are before funding. Not reached by the day close? It settles at the close price.'
-      : 'No TP or SL: it runs until you close it, it’s liquidated, or the day closes (then it settles at the close price).',
+      : b.target || b.sl ? 'Results at TP / SL are before funding. It stays open (paying or receiving funding every 8 h) until a level is reached, it’s liquidated, or you close it.'
+      : 'No TP or SL: it runs until you close it or it’s liquidated, however many days that takes. Funding is charged every 8 h.',
   };
 
   // ---- Amount tip (list view): the position, then its TP / SL / liquidation ----
@@ -258,7 +257,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
     ],
     note: open
       ? 'Locked from your balance while the position is open. Isolated: a liquidation loses this margin (plus fees), not the rest of your balance.'
-      : pending ? 'Reserved from your balance while the limit order waits (freed if it’s cancelled or expires).'
+      : pending ? 'Reserved from your balance while the limit order waits (freed when it fills as a position or you cancel it).'
       : 'Was locked while the position was open and returned (plus or minus the total) when it closed.',
   } : null;
 
@@ -286,8 +285,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
         title: () => `Waiting for ${fmtDuration(Date.now() - b.placedAt)}`,
         lines: () => [
           { label: 'Ordered', value: fmtLocalDateTime(b.placedAt) },
-          { label: 'Expires at the day close', value: fmtLocalDateTime(b.dayClose + 1), space: true },
-          { label: 'Time left', value: countdown(b.dayClose + 1 - Date.now()) },
+          { label: 'Waits until it fills or you cancel it', value: 'no expiry', space: true },
         ],
       }
     : b.status === 'cancelled'
@@ -306,8 +304,7 @@ function positionModel(b: Bet, price: LivePrice | null) {
           { label: b.orderedAt ? 'Filled' : 'Opened', value: fmtLocalDateTime(b.placedAt) },
           { label: 'Now', value: fmtLocalTime(Date.now()) },
           { op: '=', label: 'Open for', value: fmtDuration(Date.now() - b.placedAt), result: true },
-          { label: 'Day close (auto-settle)', value: fmtLocalDateTime(b.dayClose + 1), space: true },
-          { label: 'Time left', value: countdown(b.dayClose + 1 - Date.now()) },
+          { label: 'Closes at', value: 'TP, SL, liquidation or you', space: true },
         ],
       }
     : {
@@ -358,7 +355,7 @@ export function Positions({ bets, coin, view, liveByCoin, onCloseBet, onCancelOr
     onToggleEdit: () => setEditing((cur) => (cur === b.id ? null : b.id)),
     onSave: async (target: number | undefined, sl: number | undefined) => {
       const p = liveByCoin[b.coin];
-      if (!p?.fresh || p.candle.openTime !== b.dayOpen) return 'Waiting for the live price…';
+      if (!p?.fresh || p.candle.openTime < b.dayOpen) return 'Waiting for the live price…';
       const err = await onEdit(b.id, target, sl, p.candle);
       if (!err) setEditing(null);
       return err;
@@ -573,7 +570,7 @@ function TpSlEditor({ b, price, onSave, onCancel }: { b: Bet; price: LivePrice |
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setError(null), [tp, sl]);
 
-  const live = price && price.candle.openTime === b.dayOpen && price.fresh ? price.candle.close : null;
+  const live = price && price.candle.openTime >= b.dayOpen && price.fresh ? price.candle.close : null;
   const tUsd = tp.trim() === '' ? undefined : Number(tp);
   const sUsd = sl.trim() === '' ? undefined : Number(sl);
   // $ → price distance from this position's entry (with its own amount and fees).

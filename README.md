@@ -69,8 +69,8 @@ pick **Buy** or **Sell**, an amount **in coins** (e.g. 0.5 ETH). The entry is th
 at that moment.
 - **Buy** (long) / **Sell** (short). Only the **amount** is required; TP and SL are optional.
 - **TP** (take-profit, optional distance): a Buy with TP +T closes at `entry + T` and wins `T × amount`; a Sell mirrors
-  it. Without a TP/SL hit, a position settles at the day's close with `(close − entry) × amount` for a Buy (can be
-  negative), or earlier when you close it.
+  it. A position does **not** end at the UTC day close: without a TP/SL hit it stays open, for days if needed (paying or
+  receiving funding every 8 h), until you close it at the market price or it is liquidated.
 - **SL** (stop-loss, optional distance): a Buy stops out at `entry − SL`, a Sell at `entry + SL`, as a market order
   (taker fee). The SL must be on the losing side of the price and before the liquidation price, or the form refuses it.
   If one minute touches several levels, the worse one counts (SL, then liquidation, then TP).
@@ -82,7 +82,7 @@ at that moment.
   settles at the live price (coin on screen) or Binance's latest one-minute close (other coins).
 - **Futures costs** (on by default; *Futures costs* in the wallet drawer): a Buy is a long and a Sell a short, as on
   Binance USDⓈ-M Futures. Fees are charged on `price × amount`: taker (0.05%) to open, maker (0.02%) when the target
-  fills (a limit take-profit), taker when it ends at the day close or you close it. Funding is charged at 00:00,
+  fills (a limit take-profit), taker when you close it. Funding is charged at 00:00,
   08:00 and 16:00 UTC while a bet is open, on `entry × amount` at a fixed rate (default 0.01% per 8 h): longs pay,
   shorts receive. The real funding rate changes every period; it's available from `GET /fapi/v1/fundingRate` but
   isn't used yet, so this is an estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
@@ -90,7 +90,7 @@ at that moment.
 - Status: **Betting** while open; once settled **Win** or **Lose** by the money result after costs (a close above the
   entry on a Buy is a win even without a TP, as long as it covers the fees).
 - One **open** Buy and one open Sell per coin at a time: while a position is running that side is locked ("open on ETH",
-  also across browser tabs, which stay in sync). Once it ends (target hit, day close, or closed by you) you can place
+  also across browser tabs, which stay in sync). Once it ends (target hit, stop hit, liquidated, or closed by you) you can place
   a new one the same day; every bet keeps its own result. Placing is disabled unless the live price is fresh.
 - *My Positions*, under the form, lists every open position (all coins) plus today's closed ones, as a **list**
   (table) or a **grid** (one card per position); the choice is remembered (`pcd.positionsView.v1`, grid by default).
@@ -114,7 +114,7 @@ at that moment.
   plus the opening fee is lost. Simplifications: one MMR for every coin and size, last price instead of mark price,
   and a one-minute candle that touches both the target and the liquidation price counts as liquidated.
 - Each position shows **Fee open** (taker on entry × amount), **Fee close** (shown once it closes: maker on a TP fill,
-  taker at an SL, the day close or when you close it, none when liquidated), **Funding** (received + or paid − so far),
+  taker at an SL or when you close it, none when liquidated), **Funding** (received + or paid − so far),
   **Price move** ((exit − entry) × amount, signed by side; the margin lost when liquidated) and **Total** (price move −
   fees ± funding). While a position is open, Fee close and Total are **estimates marked ≈**: what closing now at the
   taker rate would give. Hover any of them for the calculation; the Funding hover has a live countdown to the next funding.
@@ -142,6 +142,6 @@ Binance daily candles open at 00:00 UTC, which is 07:00 in Phnom Penh (UTC+7). D
   grid) with filters (coin, side, result, how it ended, period) and totals (win rate, net result, fees, funding,
   best/worst).
 - **Clocks**: your local time, Binance time (UTC, synced with `GET /fapi/v1/time` every 10 minutes; marked `*` until
-  the first sync) and a countdown to the UTC day close, when daily candles close and open positions settle.
+  the first sync) and a countdown to the UTC day close, when the daily candle closes (positions and waiting limit orders carry on).
 - **Order ticket**: Buy (long) / Sell (short) buttons, then optional TP and SL, amount and leverage, *Create Order*, and a summary of
   value, margin, liquidation price, opening fee, win at TP, loss at SL, funding per 8 h and available balance.

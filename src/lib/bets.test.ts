@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMinutes, applyTick, cancelOrder, distanceForNet, hitInputOf, hitPreview, netForDistance, roundTripFees, openTotals, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
+import { applyMinutes, applyTick, cancelOrder, closeBet, livePriceOf, distanceForNet, hitInputOf, hitPreview, netForDistance, roundTripFees, openTotals, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
 import type { Candle } from './types';
 
 const MIN = 60_000;
@@ -30,12 +30,23 @@ describe('the user’s example: ETH open 2000, now 2015, High +50', () => {
     expect(out).toMatchObject({ status: 'settled', reason: 'target', exitPrice: 2065, pnl: 50 });
   });
 
-  it('settles at the close when the target is never reached: close 1985 → −30', () => {
+  it('does NOT settle at the day close: it stays open when the target is never reached', () => {
     const b = place('high', 50);
     const mins = [minute(placedAt + 30_000, 2050, 2000, 2010)];
     for (let t = placedAt + 90_000; t < dayOpen + DAY; t += MIN) mins.push(minute(Math.floor(t / MIN) * MIN, 2020, 1980, 1985));
     const out = applyMinutes(b, mins, dayOpen + DAY + 5 * MIN);
-    expect(out).toMatchObject({ status: 'settled', reason: 'close', exitPrice: 1985, pnl: -30 });
+    expect(out.status).toBe('open');
+    expect(out.pnl).toBeUndefined();
+    expect(out.checkedUntil).toBeGreaterThan(dayOpen + DAY - 2 * MIN); // the minutes up to the day close were checked
+  });
+
+  it('keeps running into the next day and wins the target there (minutes after the day close count)', () => {
+    const b = place('high', 50);
+    const day1 = [minute(placedAt + 30_000, 2050, 2000, 2010)];
+    for (let t = placedAt + 90_000; t < dayOpen + DAY; t += MIN) day1.push(minute(Math.floor(t / MIN) * MIN, 2020, 1980, 1985));
+    const held = applyMinutes(b, day1, dayOpen + DAY + MIN);
+    const out = applyMinutes(held, [minute(dayOpen + DAY + 2 * MIN, 2070, 2000, 2060)], dayOpen + DAY + 5 * MIN);
+    expect(out).toMatchObject({ status: 'settled', reason: 'target', exitPrice: 2065, pnl: 50 });
   });
 
   it('stays open (and keeps its place) while the day is still running', () => {
@@ -85,9 +96,28 @@ describe('fairness of hit detection', () => {
     expect(out).toMatchObject({ status: 'settled', reason: 'target', pnl: 50 });
   });
 
-  it('a closing tick settles at the close', () => {
+  it('a closing tick does not settle it: the position carries on', () => {
     const b = place('high', 50);
-    expect(applyTick(b, liveCandle(1990, 2030, 1980, false))).toMatchObject({ reason: 'close', exitPrice: 1990, pnl: -25 });
+    expect(applyTick(b, liveCandle(1990, 2030, 1980, false)).status).toBe('open');
+  });
+
+  it('ticks of a later day count in full (all of that day is newer than the bet) and can hit the SL there', () => {
+    const b = createBet({ coin: 'ETH', side: 'high', sl: 30, qty: 1, live: liveCandle(2015, 2015, 1990), now: placedAt }, []);
+    if ('error' in b) throw new Error(b.error);
+    const next = { ...liveCandle(2000, 2010, 1990), openTime: dayOpen + DAY, closeTime: dayOpen + 2 * DAY - 1, day: 5 };
+    // The day-1 low at entry was 1990, so on day 1 a low of 1990 is old; on day 2 it's a new price. SL = 2015 − 30 = 1985.
+    expect(applyTick(b, next, dayOpen + DAY + MIN).status).toBe('open');
+    expect(applyTick(b, { ...next, low: 1984 }, dayOpen + DAY + MIN)).toMatchObject({ status: 'settled', reason: 'stop', exitPrice: 1985 });
+    // A tick of an earlier day is ignored.
+    expect(applyTick(b, { ...next, openTime: dayOpen - DAY, low: 1000 }, placedAt)).toBe(b);
+  });
+
+  it('values an open position with the coin’s live candle of a later day too', () => {
+    const b = place('high', 50);
+    const later = liveCandle(2040);
+    expect(livePriceOf(b, { ETH: { candle: later, fresh: true } })).toBe(2040);
+    expect(livePriceOf(b, { ETH: { candle: { ...later, openTime: dayOpen + DAY }, fresh: true } })).toBe(2040);
+    expect(livePriceOf(b, { ETH: { candle: { ...later, openTime: dayOpen - DAY }, fresh: true } })).toBeNull();
   });
 });
 
@@ -101,9 +131,9 @@ describe('rules and wallet', () => {
     // Closed by you (or target hit): the High slot is free again, the same day.
     const closed = { ...first, status: 'settled' as const, reason: 'manual' as const, pnl: 3 };
     expect(createBet(again, [closed])).not.toHaveProperty('error');
-    // An open bet from a day that already ended (waiting to settle) doesn't block today.
-    const stale = { ...first, dayOpen: first.dayOpen - DAY, dayClose: first.dayClose - DAY };
-    expect(createBet(again, [stale])).not.toHaveProperty('error');
+    // An open bet from an earlier day still blocks: positions no longer end at the day close.
+    const older = { ...first, dayOpen: first.dayOpen - DAY, dayClose: first.dayClose - DAY };
+    expect(createBet(again, [older])).toHaveProperty('error');
   });
 
   it('rejects bad input and closed days', () => {
@@ -176,15 +206,24 @@ describe('futures-style costs', () => {
     expect(out).toMatchObject({ reason: 'target', gross: 50, fees: 1.42, funding: 0, pnl: 48.58 });
   });
 
-  it('day close on a long: taker both ways and one funding payment (16:00 UTC)', () => {
-    const out = applyMinutes(placeR('high', 50), fullDay(1985, 2020, 1980), dayOpen + DAY + 5 * MIN);
+  const closeAtEnd = (b: Bet, mins: Candle[], price: number) => closeBet(applyMinutes(b, mins, dayOpen + DAY - 5 * MIN), price, dayOpen + DAY - 1);
+
+  it('closed by you at the end of the day on a long: taker both ways and one funding payment (16:00 UTC)', () => {
+    const out = closeAtEnd(placeR('high', 50), fullDay(1985, 2020, 1980), 1985);
     // fees = (2015 + 1985) × 0.05% = 2; funding = −2015 × 0.01%
-    expect(out).toMatchObject({ reason: 'close', gross: -30, fees: 2, funding: -0.2, pnl: -32.2 });
+    expect(out).toMatchObject({ reason: 'manual', gross: -30, fees: 2, funding: -0.2, pnl: -32.2 });
   });
 
   it('a short receives funding when the rate is positive', () => {
-    const out = applyMinutes(placeR('low', 50), fullDay(2030, 2035, 2000), dayOpen + DAY + 5 * MIN);
-    expect(out).toMatchObject({ reason: 'close', gross: -15, fees: 2.02, funding: 0.2, pnl: -16.82 });
+    const out = closeAtEnd(placeR('low', 50), fullDay(2030, 2035, 2000), 2030);
+    expect(out).toMatchObject({ reason: 'manual', gross: -15, fees: 2.02, funding: 0.2, pnl: -16.82 });
+  });
+
+  it('funding keeps accruing across days: a long held 3 days pays 9 times', () => {
+    // 10:00:30 on day 1 → 10:00:30 on day 4: 16:00 on day 1, 00/08/16 on days 2 and 3, 00/08 on day 4.
+    expect(fundingCount(placedAt, placedAt + 3 * DAY)).toBe(9);
+    const out = closeBet(placeR('high', 50), 2015, placedAt + 3 * DAY);
+    expect(out.funding).toBeCloseTo(-9 * 2015 * 0.0001, 2); // settled amounts are rounded to cents
   });
 
   it('a tiny target can win on price and still lose after fees', () => {
@@ -216,7 +255,7 @@ describe('futures-style costs', () => {
   });
 
   it('summarizes fees and funding across settled bets', () => {
-    const a = applyMinutes(placeR('high', 50), fullDay(1985, 2020, 1980), dayOpen + DAY + 5 * MIN);
+    const a = closeAtEnd(placeR('high', 50), fullDay(1985, 2020, 1980), 1985);
     expect(summarize([a, placeR('low', 10)])).toMatchObject({ balance: -32.2, fees: 2, funding: -0.2, open: 1 });
   });
 
@@ -391,7 +430,7 @@ describe('TP and SL both optional (only the amount is required)', () => {
     createBet({ coin: 'ETH', side: 'high', target, sl, qty: 1, live: liveCandle(2015, 2015, 1990), now: placedAt }, []);
   const next = Math.floor(placedAt / MIN) * MIN + MIN;
 
-  it('creates a position without TP or SL that runs to the day close', () => {
+  it('creates a position without TP or SL that keeps running past the day close', () => {
     const b = mk();
     if ('error' in b) throw new Error(b.error);
     expect(b.target).toBeUndefined();
@@ -399,7 +438,7 @@ describe('TP and SL both optional (only the amount is required)', () => {
     expect(applyMinutes(b, [minute(next, 3000, 2010, 2900)], placedAt + 3 * MIN).status).toBe('open');
     const mins: Candle[] = [];
     for (let t = next; t < dayOpen + DAY; t += MIN) mins.push(minute(t, 2100, 1900, 2050));
-    expect(applyMinutes(b, mins, dayOpen + DAY + MIN)).toMatchObject({ reason: 'close', pnl: 35 });
+    expect(applyMinutes(b, mins, dayOpen + DAY + MIN)).toMatchObject({ status: 'open' });
   });
 
   it('still requires a positive amount, and rejects a zero or negative TP', () => {
@@ -471,15 +510,28 @@ describe('limit orders (set the entry price, fill later)', () => {
     expect(filled).toMatchObject({ status: 'open', placedAt: placedAt + 5 * MIN, maxSince: 1985, minSince: 1985, dayLowAtEntry: 1984 });
   });
 
-  it('expires at the day close if the price never comes (no result, margin freed)', () => {
+  it('does not expire at the day close: it keeps waiting (margin stays reserved) and can fill days later', () => {
     const b = limit('low', 2100, { leverage: 10 });
     const mins: Candle[] = [];
     for (let t = m0; t < dayOpen + DAY; t += MIN) mins.push(minute(t, 2030, 2000, 2010));
     const out = applyMinutes(b, mins, dayOpen + DAY + 5 * MIN);
-    expect(out).toMatchObject({ status: 'cancelled', cancelReason: 'expired', settledAt: dayOpen + DAY - 1 });
-    expect(out.pnl).toBeUndefined();
-    expect(summarize([out], 1000)).toMatchObject({ balance: 1000, available: 1000, settled: 0, pending: 0 });
-    expect(applyTick(b, liveCandle(2040, 2050, 1990, false))).toMatchObject({ status: 'cancelled', cancelReason: 'expired' });
+    expect(out.status).toBe('pending');
+    expect(summarize([out], 1000)).toMatchObject({ pending: 1 });
+    expect(applyTick(b, liveCandle(2040, 2050, 1990, false)).status).toBe('pending');
+    // Day 2: the price reaches the Sell limit at 2100 → it fills, and its reference day moves to day 2.
+    const d2 = dayOpen + DAY + 3 * 3_600_000;
+    const filled = applyMinutes(out, [minute(d2, 2105, 2090, 2095)], d2 + 5 * MIN);
+    expect(filled).toMatchObject({ status: 'open', dayOpen: dayOpen + DAY, dayClose: dayOpen + 2 * DAY - 1 });
+    // Cancelling after the first day still works as before.
+    expect(cancelOrder(out, dayOpen + DAY + MIN)).toMatchObject({ status: 'cancelled', cancelReason: 'cancelled' });
+  });
+
+  it('editing TP/SL on a later day is allowed and restarts the reference day', () => {
+    const b = place('high', 50);
+    const day2 = { ...liveCandle(2020, 2030, 2000), openTime: dayOpen + DAY, closeTime: dayOpen + 2 * DAY - 1, day: 5 };
+    const out = editTpSl(b, 40, 20, day2, dayOpen + DAY + 3_600_000);
+    if ('error' in out) throw new Error(out.error);
+    expect(out).toMatchObject({ target: 40, sl: 20, dayOpen: dayOpen + DAY, dayHighAtEntry: 2030, dayLowAtEntry: 2000 });
   });
 
   it('reserves margin + maker fee while waiting, and can be cancelled', () => {

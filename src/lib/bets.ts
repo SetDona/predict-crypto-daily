@@ -1,12 +1,13 @@
 import type { Candle, CoinId } from './types';
 import { numFormat } from './format';
+import { DAY_MS } from './dates';
 
 /**
  * A daily position ("bet"). In the UI side 'high' is **Buy** (long) and 'low' is **Sell** (short).
  *
- * - Buy: entry E = live price when placed. With a TP of +T, reaching E + T before the day closes ends it at the TP
- *   (wins T per coin). With an SL of S, reaching E − S ends it at the SL. TP and SL are both optional. Otherwise it
- *   settles at the day's close C: result (C − E), or earlier at the current price if you close it yourself.
+ * - Buy: entry E = live price when placed. With a TP of +T, reaching E + T ends it at the TP (wins T per coin). With
+ *   an SL of S, reaching E − S ends it at the SL. TP and SL are both optional. A position does NOT end at the day
+ *   close: it stays open (paying funding) until a TP / SL / liquidation, or you close it at the current price.
  * - Sell: mirror image (TP at E − T, SL at E + S, result E − C).
  *
  * The amount is in coins (qty): 1 ETH on a Buy with TP +50 wins $50 at the TP; 0.5 ETH wins $25. `amount` keeps the $ value at entry.
@@ -86,7 +87,7 @@ export interface Bet {
   checkedUntil: number;
   /**
    * pending = a limit order waiting for its price (margin reserved, not a position yet); open = a position;
-   * settled = closed with a result; cancelled = a limit order cancelled by you or expired at the day close (no result).
+   * settled = closed with a result; cancelled = a limit order cancelled by you or cancelled by you (no result). `expired` only appears on orders from before limit orders stopped expiring.
    */
   status: 'pending' | 'open' | 'settled' | 'cancelled';
   /** 'limit' = opened by a limit order at `entry` (maker fee to open). Absent = a market order (taker). */
@@ -170,10 +171,14 @@ const limitReached = (b: Pick<Bet, 'side' | 'entry'>, low: number, high: number)
  * position placed at that moment: the extremes and the one-minute bookmark restart, and only later prices count
  * for TP / SL / liquidation (the same minute could have moved either way first).
  */
-function fill(b: Bet, at: number, dayHigh: number, dayLow: number): Bet {
+function fill(b: Bet, at: number, dayHigh: number, dayLow: number, seen: Pick<Candle, 'openTime'>): Bet {
+  // An order can wait for days: from the fill on, the position's reference day is the day it filled on.
+  const dayOpen = Math.floor(seen.openTime / DAY_MS) * DAY_MS;
   return {
     ...b,
     status: 'open',
+    dayOpen: Math.max(b.dayOpen, dayOpen),
+    dayClose: Math.max(b.dayClose, dayOpen + DAY_MS - 1),
     placedAt: at,
     dayHighAtEntry: dayHigh,
     dayLowAtEntry: dayLow,
@@ -369,8 +374,7 @@ export function createBet(input: NewBetInput, existing: Bet[]): Bet | { error: s
   if (!live.live || now > live.closeTime) return { error: 'Today’s candle has closed; wait for the new day.' };
 
   // One OPEN bet (or waiting limit order) per coin and side at a time; once it ends you can bet again.
-  // One from a day that has already ended is only waiting to be settled, so it doesn't block.
-  const dup = existing.find((b) => b.coin === input.coin && b.side === input.side && (b.status === 'open' || b.status === 'pending') && b.dayClose >= now);
+  const dup = existing.find((b) => b.coin === input.coin && b.side === input.side && (b.status === 'open' || b.status === 'pending'));
   if (dup) {
     const what = dup.status === 'pending' ? 'a waiting limit order' : 'an open position';
     return { error: `You already have ${what} to ${input.side === 'high' ? 'Buy' : 'Sell'} ${input.coin}. ${dup.status === 'pending' ? 'Cancel it' : 'Close it'} or wait for it to end.` };
@@ -426,18 +430,20 @@ export function createBet(input: NewBetInput, existing: Bet[]): Bet | { error: s
 }
 
 /**
- * Apply a live tick of today's candle. A new day high (above the high at entry) means the price traded there
- * after the bet, so it counts; an old high doesn't.
+ * Apply a live tick of a coin's current daily candle. Positions and waiting orders don't end with the day: they run
+ * until TP / SL / liquidation / a fill, or until you close or cancel them. On the day of reference (`dayOpen`) a new
+ * day high (above the high at entry) means the price traded there after the bet, so it counts; an old high doesn't.
+ * On a later day every price is newer than the bet, so the whole candle counts.
  */
 export function applyTick(b: Bet, tick: Candle, now: number = Date.now()): Bet {
-  if ((b.status !== 'open' && b.status !== 'pending') || tick.openTime !== b.dayOpen) return b;
-  const maxSince = Math.max(b.maxSince, tick.close, tick.high > b.dayHighAtEntry ? tick.high : -Infinity);
-  const minSince = Math.min(b.minSince, tick.close, tick.low < b.dayLowAtEntry ? tick.low : Infinity);
+  if ((b.status !== 'open' && b.status !== 'pending') || tick.openTime < b.dayOpen) return b;
+  const sameDay = tick.openTime === b.dayOpen;
+  const maxSince = Math.max(b.maxSince, tick.close, !sameDay || tick.high > b.dayHighAtEntry ? tick.high : -Infinity);
+  const minSince = Math.min(b.minSince, tick.close, !sameDay || tick.low < b.dayLowAtEntry ? tick.low : Infinity);
   const next = maxSince === b.maxSince && minSince === b.minSince ? b : { ...b, maxSince, minSince };
   if (b.status === 'pending') {
     // Waiting limit order: fills when the price reaches it; the next ticks then check it as a position.
-    if (limitReached(b, minSince, maxSince)) return fill(next, now, tick.high, tick.low);
-    if (!tick.live) return cancelled(next, tick.closeTime, 'expired');
+    if (limitReached(b, minSince, maxSince)) return fill(next, now, tick.high, tick.low, tick);
     return next;
   }
   // The SL sits between the entry and the liquidation price, so it's reached first.
@@ -446,23 +452,20 @@ export function applyTick(b: Bet, tick: Candle, now: number = Date.now()): Bet {
   const tp = targetPrice(b);
   if (tp != null && b.side === 'high' && maxSince >= tp) return settle(next, tp, now, 'target');
   if (tp != null && b.side === 'low' && minSince <= tp) return settle(next, tp, now, 'target');
-  // The closing tick: Binance marks the daily candle closed (live === false).
-  if (!tick.live) return settle(next, tick.close, tick.closeTime, 'close');
   return next;
 }
 
 /**
- * Apply one-minute candles (oldest first) fetched from `checkedUntil` onwards. Settles at the target on the first
- * minute that reaches it, or at the day's close once every minute of the day has been checked.
+ * Apply one-minute candles (oldest first) fetched from `checkedUntil` onwards. Settles at the SL, liquidation or TP
+ * on the first minute that reaches it; otherwise the position stays open (it doesn't end at the day close).
  */
 export function applyMinutes(b: Bet, minutes: Candle[], now: number = Date.now()): Bet {
   if (b.status === 'pending') return applyMinutesPending(b, minutes, now);
   if (b.status !== 'open') return b;
   const tp = targetPrice(b);
   let cur = b;
-  let lastClose: number | null = null;
   for (const m of minutes) {
-    if (m.openTime < cur.checkedUntil || m.openTime > b.dayClose) continue;
+    if (m.openTime < cur.checkedUntil) continue;
     const maxSince = Math.max(cur.maxSince, m.high);
     const minSince = Math.min(cur.minSince, m.low);
     cur = { ...cur, maxSince, minSince };
@@ -474,31 +477,28 @@ export function applyMinutes(b: Bet, minutes: Candle[], now: number = Date.now()
     // Only finished minutes move the bookmark; the forming one is re-checked next time.
     if (m.closeTime < now) {
       cur = { ...cur, checkedUntil: m.closeTime + 1 };
-      lastClose = m.close;
     }
   }
-  if (cur.checkedUntil > b.dayClose && lastClose != null) return settle(cur, lastClose, b.dayClose, 'close');
   return cur;
 }
 
 /**
  * A waiting limit order over one-minute candles: fills on the first minute that reaches its price (then the later
- * minutes are checked as a position), or expires once every minute of the day has passed without it.
+ * minutes are checked as a position). It waits until filled or cancelled; it doesn't expire at the day close.
  */
 function applyMinutesPending(b: Bet, minutes: Candle[], now: number): Bet {
   let cur = b;
   for (let k = 0; k < minutes.length; k++) {
     const m = minutes[k];
-    if (m.openTime < cur.checkedUntil || m.openTime > b.dayClose) continue;
+    if (m.openTime < cur.checkedUntil) continue;
     if (limitReached(b, m.low, m.high)) {
       // The day's high / low at the fill: everything seen so far, so live ticks only count newer extremes.
-      const filled = fill(cur, m.openTime, Math.max(cur.dayHighAtEntry, cur.maxSince, m.high), Math.min(cur.dayLowAtEntry, cur.minSince, m.low));
+      const filled = fill(cur, m.openTime, Math.max(cur.dayHighAtEntry, cur.maxSince, m.high), Math.min(cur.dayLowAtEntry, cur.minSince, m.low), m);
       return applyMinutes({ ...filled, checkedUntil: m.closeTime + 1 }, minutes.slice(k + 1), now);
     }
     cur = { ...cur, maxSince: Math.max(cur.maxSince, m.high), minSince: Math.min(cur.minSince, m.low) };
     if (m.closeTime < now) cur = { ...cur, checkedUntil: m.closeTime + 1 };
   }
-  if (cur.checkedUntil > b.dayClose) return cancelled(cur, b.dayClose, 'expired');
   return cur;
 }
 
@@ -509,7 +509,7 @@ function applyMinutesPending(b: Bet, minutes: Candle[], now: number): Bet {
  */
 export function editTpSl(b: Bet, target: number | undefined, sl: number | undefined, live: Candle, now: number = Date.now()): Bet | { error: string } {
   if (b.status !== 'open' && b.status !== 'pending') return { error: 'This position has already closed.' };
-  if (live.openTime !== b.dayOpen || !live.live) return { error: 'The day of this position has ended.' };
+  if (!live.live) return { error: 'Waiting for the live price…' };
   // A waiting order's levels only need to be on the right side of its limit price (nothing has traded yet).
   const err = b.status === 'pending'
     ? checkTpSl(b.side, b.entry, target, sl, b.entry, b.liqPrice, 'the limit price')
@@ -521,6 +521,9 @@ export function editTpSl(b: Bet, target: number | undefined, sl: number | undefi
     ...rest,
     ...(target ? { target } : {}),
     ...(sl ? { sl } : {}),
+    // The reference day becomes today's, so only prices after this edit count (see applyTick).
+    dayOpen: live.openTime,
+    dayClose: live.closeTime,
     dayHighAtEntry: live.high,
     dayLowAtEntry: live.low,
     maxSince: live.close,
@@ -538,10 +541,10 @@ export function closeBet(b: Bet, price: number, now: number = Date.now()): Bet {
   return settle(b, price, now, 'manual');
 }
 
-/** The live price to value an open position at: its coin's live candle, only if it's the position's own day. */
+/** The live price to value an open position at: its coin's live candle (today's, or a later day than the entry's). */
 export function livePriceOf(b: Pick<Bet, 'coin' | 'dayOpen'>, liveByCoin: Record<string, LivePrice>): number | null {
   const lp = liveByCoin[b.coin];
-  return lp && lp.candle.openTime === b.dayOpen ? lp.candle.close : null;
+  return lp && lp.candle.openTime >= b.dayOpen ? lp.candle.close : null;
 }
 
 export interface OpenTotals {

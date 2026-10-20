@@ -7,8 +7,8 @@ import { pctRate, tone } from './Positions';
 /**
  * "Predict today": pick Buy or Sell, then a Limit or Market order, an optional TP and SL distance, an amount in
  * coins and leverage. Market: the entry is the live price at the moment you place it. Limit: you set the entry price
- * (a Buy below the price now, a Sell above) and the order waits until the price reaches it or the day closes.
- * The position ends at the TP, the SL, liquidation or today's close.
+ * (a Buy below the price now, a Sell above) and the order waits until the price reaches it (or you cancel it).
+ * The position ends at the TP, the SL, liquidation, or when you close it; it does not end at the day close.
  * My Positions is its own card (MyPositions), below the chart and this ticket.
  */
 export const PredictBar = memo(function PredictBar(props: {
@@ -42,7 +42,7 @@ export const PredictBar = memo(function PredictBar(props: {
   const isLimit = orderType === 'limit';
 
   // One open Buy and one open Sell per coin at a time (a waiting limit order counts): that side is locked until it ends.
-  const openCoin = live ? bets.filter((b) => b.coin === coin && (b.status === 'open' || b.status === 'pending') && b.dayClose >= Date.now()) : [];
+  const openCoin = live ? bets.filter((b) => b.coin === coin && (b.status === 'open' || b.status === 'pending')) : [];
   const used = { high: openCoin.some((b) => b.side === 'high'), low: openCoin.some((b) => b.side === 'low') };
   const usedLabel = (sd: BetSide) => (openCoin.find((b) => b.side === sd)?.status === 'pending' ? 'order waiting on ' : 'open on ') + coin;
   const bothUsed = used.high && used.low;
@@ -152,8 +152,8 @@ export const PredictBar = memo(function PredictBar(props: {
     : msg && (!preview || !msg.ok) ? <span className={msg.ok ? 'ok-text' : 'warn-text'}>{msg.text}</span>
     : null;
   // The standing explanation at the bottom of the ticket.
-  const note = isLimit ? <span className="muted">Virtual money · {leverage}× isolated · a limit order reserves its margin while it waits, fills at your price (maker {r ? pctRate(r.maker) : '0%'}) and expires at the day close if the price never comes.</span>
-    : <span className="muted">Virtual money · {leverage}× isolated · {r ? `taker ${pctRate(r.taker)}, maker ${pctRate(r.maker)}, funding ${pctRate(r.funding)} / 8 h` : 'no fees'} · no TP/SL hit by the day close? It settles at the close price.</span>;
+  const note = isLimit ? <span className="muted">Virtual money · {leverage}× isolated · a limit order reserves its margin while it waits, fills at your price (maker {r ? pctRate(r.maker) : '0%'}) and waits until the price comes or you cancel it.</span>
+    : <span className="muted">Virtual money · {leverage}× isolated · {r ? `taker ${pctRate(r.taker)}, maker ${pctRate(r.maker)}, funding ${pctRate(r.funding)} / 8 h` : 'no fees'} · stays open (funding every 8 h) until TP/SL, liquidation or you close it.</span>;
 
   return (
     <section className="card predict" aria-label={`Predict today on ${coin}`}>

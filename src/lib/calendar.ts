@@ -4,8 +4,8 @@ import { DAY_MS, daysInMonth } from './dates';
 /**
  * The P/L calendar: closed positions grouped by UTC trading day, split by how they ended.
  *
- * A position belongs to the UTC day it traded on (`dayOpen`): positions never outlive their day (they settle at the
- * day close at the latest), so this is also the day its result landed in the wallet. Waiting / cancelled / expired
+ * A position belongs to the UTC day it closed on (`settledAt`), the day its result landed in the wallet: positions
+ * can stay open for days. Older positions without a close time fall back to their `dayOpen`. Waiting / cancelled / expired
  * orders have no result and are left out. Totals are sums of each position's net result (`pnl`: after fees and
  * funding), the same number Order History and the wallet use.
  */
@@ -47,12 +47,13 @@ export const emptyDay = (dayOpen: number): DayTotals => ({
 });
 
 /** 00:00 UTC of the day a position traded on. */
-export const tradeDay = (b: Pick<Bet, 'dayOpen'>): number => Math.floor(b.dayOpen / DAY_MS) * DAY_MS;
+/** The UTC day a closed position counts in: the day it closed (when its result reached the wallet). */
+export const tradeDay = (b: Pick<Bet, 'dayOpen' | 'settledAt'>): number => Math.floor((b.settledAt ?? b.dayOpen) / DAY_MS) * DAY_MS;
 
 /** Closed positions only (they have a result). */
 export const isClosed = (b: Bet): boolean => b.status === 'settled';
 
-/** Totals per UTC day (keyed by `dayOpen`), for closed positions only. */
+/** Totals per UTC day (the day each closed), for closed positions only. */
 export function dailyTotals(bets: Bet[]): Map<number, DayTotals> {
   const days = new Map<number, DayTotals>();
   for (const b of bets) {

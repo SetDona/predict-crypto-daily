@@ -82,11 +82,11 @@ export function useBets() {
         for (const b of betsRef.current.filter((x) => x.status === 'open' || x.status === 'pending')) {
           if (cancelled) return;
           const now = Date.now();
-          const end = Math.min(now, b.dayClose);
+          const end = now;
           if (b.checkedUntil > end) continue;
           const minutes: Candle[] = [];
           let start = b.checkedUntil;
-          // Up to 1,440 minutes in a day; Binance returns at most 1,000 per request.
+          // A position can run for days; Binance returns at most 1,000 minutes per request, so page through.
           while (start <= end && !cancelled) {
             const page = await fetchKlines({ symbol: `${b.coin}${QUOTE}`, interval: '1m', startTime: start, endTime: end, limit: 1000 });
             if (!page.length) break;

@@ -163,7 +163,7 @@ export function WalletDrawer(props: {
           <ul className="bet-list">
             {open.map((b) => {
               const lp = liveByCoin[b.coin];
-              const sameDay = lp && lp.candle.openTime === b.dayOpen ? lp : null;
+              const sameDay = lp && lp.candle.openTime >= b.dayOpen ? lp : null;
               const c = sameDay ? costsAt(b, sameDay.candle.close, Date.now()) : null; // ≈ if closed now
               const now = c?.net ?? null;
               return (
@@ -173,7 +173,7 @@ export function WalletDrawer(props: {
                     <span className="muted"> · {fmtQty(b.qty, b.coin)} (≈{fmtUsd(b.amount)}){b.leverage ? ` · ${b.leverage}×` : ''}</span> <StatusBadge b={b} />
                   </div>
                   <div className="bet-sub muted mono">
-                    {b.leverage ? `margin ${fmtBalance(b.margin ?? 0)} · liq ${b.liqPrice ? fmtPrice(b.liqPrice) : 'none'} · ` : ''}entry {fmtPrice(b.entry)}{b.target ? ` · TP ${fmtPrice(targetPrice(b)!)}` : ''}{b.sl ? ` · SL ${fmtPrice(stopPrice(b)!)}` : ''} · placed {fmtLocalDateTime(b.placedAt)} · settles {fmtLocalDateTime(b.dayClose + 1)}
+                    {b.leverage ? `margin ${fmtBalance(b.margin ?? 0)} · liq ${b.liqPrice ? fmtPrice(b.liqPrice) : 'none'} · ` : ''}entry {fmtPrice(b.entry)}{b.target ? ` · TP ${fmtPrice(targetPrice(b)!)}` : ''}{b.sl ? ` · SL ${fmtPrice(stopPrice(b)!)}` : ''} · placed {fmtLocalDateTime(b.placedAt)} · open until TP / SL / you close it
                   </div>
                   <div className="bet-pnl mono">
                     {now != null ? <>now <span style={{ color: tone(now) }}>≈ {fmtMoneyDiff(now, 100)}</span></> : <span className="muted">checking…</span>}
@@ -192,7 +192,7 @@ export function WalletDrawer(props: {
         {settled.length === 0 ? <p className="muted small">Settled predictions will appear here.</p> : (
           <ul className="bet-list">
             {settled.map((b) => {
-              const d = new Date(b.dayOpen);
+              const d = new Date(b.settledAt ?? b.dayOpen);
               return (
                 <li key={b.id} className="bet-row">
                   <div className="bet-main">

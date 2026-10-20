@@ -68,7 +68,7 @@ export function OrderHistory({ bets, coin, view, liveByCoin, onSelectCoin, onClo
       </dl>
 
       {closed.length === 0 ? (
-        <p className="muted small bets-empty">No closed positions yet. They show up here when a position hits its TP or SL, is closed by you, liquidated, or settles at the day close.</p>
+        <p className="muted small bets-empty">No closed positions yet. They show up here when a position hits its TP or SL, or is closed by you or liquidated.</p>
       ) : shown.length === 0 ? (
         <p className="muted small bets-empty">Nothing matches these filters. <button type="button" className="link-btn" onClick={reset}>Clear filters</button></p>
       ) : (

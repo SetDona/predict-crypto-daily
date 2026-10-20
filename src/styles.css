@@ -273,7 +273,7 @@ button, select, input { font: inherit; }
 }
 
 @media (max-width: 640px) {
-  .chart-head-right { width: 100%; justify-content: space-between; }
+  .chart-head-right { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
 }
 
 @media (max-width: 640px) {
@@ -454,6 +454,7 @@ button, select, input { font: inherit; }
 .sb-day { min-width: 0; color: var(--muted); }
 .sb-hero .sb-live { margin-left: auto; }
 .mode-switch { padding: 2px; }
+.interval-switch .seg-btn { min-height: 28px; padding: 0 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .mode-switch .seg-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 0 8px; }
 
 /* Chart time navigation: range · Today » · status */

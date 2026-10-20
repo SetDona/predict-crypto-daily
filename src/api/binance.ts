@@ -1,5 +1,6 @@
 import type { Candle } from '../lib/types';
 import { DAY_MS, monthRangeUTC } from '../lib/dates';
+import type { Interval } from '../lib/intervals';
 
 /**
  * Binance USDⓈ-M futures market data (`/fapi/v1/...`). In dev, `/binance` is proxied to https://fapi.binance.com
@@ -67,9 +68,10 @@ function errorFor(status: number, body?: { code?: number; msg?: string }, symbol
 export interface KlineQuery {
   symbol: string; // e.g. ETHUSDT
   /** Binance interval; daily by default. */
-  interval?: '1d' | '1h' | '1m';
-  startTime: number;
-  endTime: number;
+  interval?: Interval;
+  /** Both optional: with neither, Binance returns the latest `limit` candles. */
+  startTime?: number;
+  endTime?: number;
   limit?: number; // max 1000
   signal?: AbortSignal;
 }
@@ -79,10 +81,10 @@ export async function fetchKlines(q: KlineQuery, fetchImpl: typeof fetch = fetch
   const params = new URLSearchParams({
     symbol: q.symbol,
     interval: q.interval ?? '1d',
-    startTime: String(q.startTime),
-    endTime: String(q.endTime),
     limit: String(q.limit ?? 1000),
   });
+  if (q.startTime != null) params.set('startTime', String(q.startTime));
+  if (q.endTime != null) params.set('endTime', String(q.endTime));
   let res: Response;
   try {
     res = await fetchImpl(`${BASE}/fapi/v1/klines?${params}`, { signal: q.signal });

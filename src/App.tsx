@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ModeSwitch, type ControlsValue } from './components/Controls';
+import { IntervalSwitch, ModeSwitch, type ControlsValue } from './components/Controls';
 import { CoinPicker } from './components/CoinPicker';
 import { Summary } from './components/Summary';
 import { MyPositions } from './components/MyPositions';
@@ -15,9 +15,12 @@ import { useLiveKline } from './hooks/useLiveKline';
 import { useRecentDays } from './hooks/useRecentDays';
 import { useCoinRoute } from './hooks/useCoinRoute';
 import { useOlderDays } from './hooks/useOlderDays';
+import { useIntradayCandles } from './hooks/useIntradayCandles';
+import { DEFAULT_VIEW, intervalLabel, isIntraday, loadInterval, saveInterval, type Interval } from './lib/intervals';
 import { mergeLiveCandles } from './lib/live';
 import { forecastTomorrow, type Forecast } from './lib/forecast';
 import { QUOTE, type Candle, type CoinId, type GraphMode } from './lib/types';
+import { fmtPrice } from './lib/format';
 import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCoins';
 
 /** Days in view when a coin opens (today included); the wheel / a pinch zooms between MIN and MAX. */
@@ -27,14 +30,16 @@ const MAX_DAYS = 1000;
 /** Start loading the next older page when the view gets this close to the oldest loaded day. */
 const PREFETCH_DAYS = 30;
 
+const noHover = () => {};
+
 export default function App() {
   // The coin is in the address (#/BTC): bookmarkable, shareable, Back / Forward switch it.
   const { coin, goCoin } = useCoinRoute('ETH');
   const [mode, setMode] = useState<GraphMode>('candle');
+  // Candle period of the chart. Intraday periods change the chart only: positions, forecast and the market bar stay daily.
+  const [interval, setIntervalState] = useState<Interval>(loadInterval);
+  const intraday = isIntraday(interval);
   const ctl: ControlsValue = { coin, mode };
-  useEffect(() => {
-    document.title = `${coin}/${QUOTE} · Crypto Daily`;
-  }, [coin]);
   // The active day, by its open time (not its index), so it stays put when a new day starts or the coin changes.
   // The day the pointer is on in the chart (its open time); the market bar shows it, or today when null.
   const [hoverTime, setHoverTime] = useState<number | null>(null);
@@ -52,6 +57,11 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
   const liveFresh = live.status === 'live' && !!liveCandle?.live && live.lastUpdate != null && Math.max(clock, live.lastUpdate) - live.lastUpdate < 15_000;
+  // Tab title: "67,432.10 · BTC/USDT · Crypto Daily". The price shows only while it is fresh, so a dead stream never leaves a stale number in the tab.
+  const titlePrice = liveFresh && liveCandle ? fmtPrice(liveCandle.close) : null;
+  useEffect(() => {
+    document.title = titlePrice ? `${titlePrice} · ${coin}/${QUOTE} · Crypto Daily` : `${coin}/${QUOTE} · Crypto Daily`;
+  }, [coin, titlePrice]);
 
   const wallet = useBets();
   const [walletOpen, setWalletOpen] = useState(false);
@@ -82,14 +92,32 @@ export default function App() {
   );
   // Scrolling back: older days load page by page and sit in front of the recent ones.
   const older = useOlderDays(symbol, recentCandles[0]?.openTime ?? null);
-  const allCandles = useMemo(() => {
+  const dailyCandles = useMemo(() => {
     const first = recentCandles[0]?.openTime ?? Infinity;
     return [...older.candles.filter((c) => c.openTime < first), ...recentCandles];
   }, [older.candles, recentCandles]);
+  // Intraday periods: their own candles (latest page, older pages on demand) and their own live stream.
+  const intra = useIntradayCandles(symbol, interval, intraday);
+  const intraLive = useLiveKline(symbol, intraday && intra.status === 'ready', intra.refresh, interval);
+  const intraTick = intraLive.symbol === symbol && intraLive.interval === interval ? intraLive.candle : null;
+  const intraCandles = useMemo(() => mergeLiveCandles(intra.candles, intraTick), [intra.candles, intraTick]);
+  // What the chart draws: daily candles (with the older pages) or the intraday ones.
+  const allCandles = intraday ? intraCandles : dailyCandles;
+  const olderLoading = intraday ? intra.loadingOlder : older.loading;
+  const olderDone = intraday ? intra.done : older.done;
+  const olderError = intraday ? intra.olderError : older.error;
+  const loadOlder = intraday ? intra.loadOlder : older.loadMore;
   // Chart view: how many days (zoom) and how far back from today (scroll). A new coin starts at today, same zoom.
   const [zoom, setZoom] = useState(CHART_DAYS);
   const [offset, setOffset] = useState(0);
   useEffect(() => setOffset(0), [symbol]);
+  const changeInterval = (next: Interval) => {
+    if (next === interval) return;
+    saveInterval(next);
+    setIntervalState(next);
+    setZoom(DEFAULT_VIEW[next]); // each period opens at a sensible width (96 × 15m ≈ a day, 30 × 1D ≈ a month)
+    setOffset(0);
+  };
   // Zooming out past the loaded history shows what's loaded and asks for more.
   const shown = Math.min(zoom, allCandles.length);
   const maxOffset = Math.max(0, allCandles.length - shown);
@@ -102,9 +130,10 @@ export default function App() {
   };
   // Fetch the next older page before the view reaches the oldest loaded day (or when zoomed out past it).
   const needOlder = allCandles.length - (shown + off) < PREFETCH_DAYS || zoom > allCandles.length;
+  const chartReady = intraday ? intra.status === 'ready' : recent.status === 'ready' && recentCandles.length > 0;
   useEffect(() => {
-    if (recent.status === 'ready' && recentCandles.length && needOlder && !older.done && !older.loading && !older.error) older.loadMore();
-  }, [recent.status, recentCandles.length, needOlder, older]);
+    if (chartReady && needOlder && !olderDone && !olderLoading && !olderError) loadOlder();
+  }, [chartReady, needOlder, olderDone, olderLoading, olderError, loadOlder]);
   const [recentCoins, setRecentCoins] = useState<CoinId[]>(() => loadRecentCoins());
   // Last coin that loaded fine, so an unknown symbol can offer a way back.
   const lastGood = useRef<CoinId>(ctl.coin);
@@ -124,8 +153,8 @@ export default function App() {
   const clearRecent = () => setRecentCoins(clearRecentCoins());
 
   // Day shown in the market bar: the one hovered on the chart, otherwise today (the newest candle).
-  const latest = allCandles[allCandles.length - 1] ?? null;
-  const selected = (hoverTime == null ? null : allCandles.find((c) => c.openTime === hoverTime)) ?? latest;
+  const latest = dailyCandles[dailyCandles.length - 1] ?? null;
+  const selected = (hoverTime == null ? null : dailyCandles.find((c) => c.openTime === hoverTime)) ?? latest;
   // Entry lines on the chart: open positions and waiting limit orders on the coin on screen.
   const chartPositions = useMemo(() => wallet.bets.filter((b) => b.coin === ctl.coin && (b.status === 'open' || b.status === 'pending')), [wallet.bets, ctl.coin]);
 
@@ -156,7 +185,7 @@ export default function App() {
             <Logo />
             <div>
               <h1>Crypto Daily</h1>
-              <div className="muted small">Binance · daily candles (1D)</div>
+              <div className="muted small">Binance · {intraday ? `${intervalLabel(interval)} chart · daily positions` : 'daily candles (1D)'}</div>
             </div>
           </div>
           <div className="header-actions">
@@ -178,6 +207,15 @@ export default function App() {
               picker={<CoinPicker compact value={ctl.coin} recent={recentCoins} onSelect={(coin) => update({ coin })} onClearRecent={clearRecent} />}
             />
             {recent.status === 'loading' && <ChartSkeleton label={`Loading ${symbol}, last ${CHART_DAYS} days`} />}
+            {recent.status === 'ready' && intraday && intra.status === 'loading' && <ChartSkeleton label={`Loading ${symbol}, ${intervalLabel(interval)} candles`} />}
+            {recent.status === 'ready' && intraday && intra.status === 'error' && (
+              <Placeholder>
+                <div className="strong">Couldn’t load {intervalLabel(interval)} candles</div>
+                <div>{intra.error}</div>
+                <button type="button" className="retry" onClick={intra.retry}>Retry</button>
+                <button type="button" className="link-btn" onClick={() => changeInterval('1d')}>Back to daily</button>
+              </Placeholder>
+            )}
             {recent.status === 'error' && (
               <Placeholder>
                 <div className="strong">Couldn’t load data</div>
@@ -191,29 +229,32 @@ export default function App() {
                 )}
               </Placeholder>
             )}
-            {recent.status === 'ready' && candles.length === 0 && (
+            {recent.status === 'ready' && !intraday && candles.length === 0 && (
               <Placeholder>
                 <div className="strong">No recent data</div>
                 <div>{symbol} has no daily candles on Binance in the last {CHART_DAYS} days. Try another coin.</div>
               </Placeholder>
             )}
-            {recent.status === 'ready' && candles.length > 0 && (
+            {recent.status === 'ready' && candles.length > 0 && (!intraday || intra.status === 'ready') && (
               <PriceChart
                 candles={candles}
                 mode={ctl.mode}
-                latest={latest ?? candles[candles.length - 1]}
-                onHover={setHoverTime}
+                latest={intraday ? candles[candles.length - 1] : (latest ?? candles[candles.length - 1])}
+                interval={interval}
+                // The market bar is daily: an intraday candle must not drive it (a 00:00 UTC candle would match a day).
+                onHover={intraday ? noHover : setHoverTime}
                 positions={chartPositions}
                 view={{
                   days: shown,
                   offset: off,
                   onChange: changeView,
-                  loadingOlder: older.loading,
-                  atStart: older.done && shown + off >= allCandles.length,
-                  olderError: older.error,
-                  onRetryOlder: older.loadMore,
+                  loadingOlder: olderLoading,
+                  atStart: olderDone && shown + off >= allCandles.length,
+                  olderError,
+                  onRetryOlder: loadOlder,
                   onToday: () => setOffset(0),
                 }}
+                intervalSwitch={<IntervalSwitch value={interval} onChange={changeInterval} />}
                 modeSwitch={<ModeSwitch value={ctl.mode} onChange={(mode) => update({ mode })} />}
               />
             )}

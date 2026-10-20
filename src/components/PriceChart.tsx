@@ -6,6 +6,7 @@ import { DAY_MS, MONTH_NAMES, formatDayUTC } from '../lib/dates';
 import { UP, DOWN, GREEN, RED, alpha } from '../lib/colors';
 import { useElementWidth } from '../hooks/useElementWidth';
 import { stackTags } from '../lib/chartTags';
+import { intervalMs, isIntraday, type Interval } from '../lib/intervals';
 
 const AXIS_W = 84;
 const GAP = 12;
@@ -53,12 +54,37 @@ interface Props {
   view: ChartView;
   /** The chart style switch, shown at the right of the header. */
   modeSwitch?: ReactNode;
+  /** Candle period: '1d' (days) or an intraday one (the chart then shows time, not dates only). */
+  interval: Interval;
+  /** The period switch, shown in the header. */
+  intervalSwitch?: ReactNode;
 }
 
 /** Same-day label rule: High − open (always ≥ 0) and Low − open (always ≤ 0). */
 const hiDiff = (c: Candle) => fmtDiff(c.high - c.open, c.open);
 const loDiff = (c: Candle) => fmtDiff(c.low - c.open, c.open);
 const dayNo = (c: Candle) => Math.round(c.openTime / DAY_MS);
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** "14:30" (UTC) for an intraday candle's open. */
+const timeOf = (c: Candle) => { const d = new Date(c.openTime); return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`; };
+/** "Oct 20, 14:30" (UTC), the label of one intraday candle. */
+const stampOf = (c: Candle) => `${formatDayUTC(c.year, c.month, c.day, false)}, ${timeOf(c)}`;
+
+/**
+ * X-axis labels for intraday candles: on clock boundaries (every 15 min, 1 h, 4 h … whichever keeps labels ~64 px apart),
+ * so they sit at the same times as you scroll. Midnight shows the date ("Oct 20"), the rest the time ("14:30").
+ */
+function intradayLabels(candles: Candle[], slot: number, interval: Interval): { i: number; text: string }[] {
+  const per = intervalMs(interval) / 60_000; // minutes per candle
+  const steps = [1, 5, 15, 30, 60, 120, 240, 360, 720, 1440, 2880, 10080].filter((m) => m % per === 0);
+  const stepMin = steps.find((m) => (m / per) * slot >= 64) ?? steps[steps.length - 1];
+  const out: { i: number; text: string }[] = [];
+  candles.forEach((c, i) => {
+    if (Math.round(c.openTime / 60_000) % stepMin !== 0) return;
+    out.push({ i, text: timeOf(c) === '00:00' ? formatDayUTC(c.year, c.month, c.day, false) : timeOf(c) });
+  });
+  return out;
+}
 
 /**
  * X-axis labels for whatever zoom: every 5th or 10th day (counted back from today, so they move with the days)
@@ -85,7 +111,9 @@ function axisLabels(candles: Candle[], slot: number, latest: Candle): { i: numbe
 }
 
 export function PriceChart(props: Props) {
-  const { candles, mode, latest, onHover, positions, view, modeSwitch } = props;
+  const { candles, mode, latest, onHover, positions, view, modeSwitch, interval, intervalSwitch } = props;
+  const intra = isIntraday(interval);
+  const unit = intra ? 'candles' : 'days';
   const [ref, width] = useElementWidth<HTMLDivElement>();
   // Inspect a day by hovering it (tap on touch screens); with nothing hovered, the header shows today.
   const [hover, setHover] = useState<number | null>(null);
@@ -274,15 +302,16 @@ export function PriceChart(props: Props) {
   const first = candles[0];
   const lastInView = candles[candles.length - 1];
   const fmtD = (c: Candle) => formatDayUTC(c.year, c.month, c.day, false);
+  const stampOrDay = (c: Candle) => (intra ? `${stampOf(c)} UTC` : formatDayUTC(c.year, c.month, c.day));
 
   return (
-    <section className="card chart" aria-label="Daily price chart">
+    <section className="card chart" aria-label={intra ? `Price chart, ${interval} candles` : 'Daily price chart'}>
       {/* One row: the hovered day (or today) and its close on the left; the Positions switch and chart style on the
           right. Open, high, low and volume are in the market bar right above (same day), so they aren't repeated here. */}
       <div className="chart-head">
         <div className="inspector" aria-live="polite">
-          <span className="inspector-date">{formatDayUTC(sel.year, sel.month, sel.day)}</span>
-          {sel.live && <span className="live-pill" title="Today’s candle is still forming">Live</span>}
+          <span className="inspector-date">{stampOrDay(sel)}</span>
+          {sel.live && <span className="live-pill" title={intra ? 'This candle is still forming' : 'Today’s candle is still forming'}>Live</span>}
           <span className="mono"><i>C</i> {fmtPrice(sel.close)}</span>
           <span className="chip mono inspector-chg" style={{ color: sel.close >= sel.open ? UP : DOWN, background: alpha(sel.close >= sel.open ? UP : DOWN, 0.14) }}>
             {fmtPct((sel.close - sel.open) / sel.open)}
@@ -294,6 +323,7 @@ export function PriceChart(props: Props) {
             <input type="checkbox" checked={showPos} onChange={(e) => togglePos(e.target.checked)} />
             Positions{positions.length > 0 && <span className="dim"> {positions.length}</span>}
           </label>
+          {intervalSwitch}
           {modeSwitch}
         </div>
       </div>
@@ -301,28 +331,30 @@ export function PriceChart(props: Props) {
       <div className="chart-nav">
         <span className="chart-range mono" aria-live="polite">
           {/* Years only when needed: "Dec 9, 2025 – Jan 7, 2026" across a new year, "Mar 1 – Mar 30, 2025" in a past year. */}
-          {first.year !== lastInView.year
-            ? `${fmtD(first)}, ${first.year} – ${fmtD(lastInView)}, ${lastInView.year}`
-            : `${fmtD(first)} – ${fmtD(lastInView)}${lastInView.year !== latest.year ? `, ${lastInView.year}` : ''}`}
-          <span className="muted"> · {candles.length} days</span>
+          {intra
+            ? `${stampOf(first)} – ${stampOf(lastInView)} UTC${lastInView.year !== latest.year ? `, ${lastInView.year}` : ''}`
+            : first.year !== lastInView.year
+              ? `${fmtD(first)}, ${first.year} – ${fmtD(lastInView)}, ${lastInView.year}`
+              : `${fmtD(first)} – ${fmtD(lastInView)}${lastInView.year !== latest.year ? `, ${lastInView.year}` : ''}`}
+          <span className="muted"> · {candles.length} {unit}</span>
         </span>
         {view.offset > 0 && (
-          <button type="button" className="link-btn nav-today" onClick={view.onToday} title="Back to today">
-            Today
+          <button type="button" className="link-btn nav-today" onClick={view.onToday} title="Back to the latest">
+            {intra ? 'Latest' : 'Today'}
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 17l5-5-5-5M6 17l5-5-5-5" /></svg>
           </button>
         )}
         <span className="chart-nav-note small">
-          {view.loadingOlder ? 'Loading older days…'
+          {view.loadingOlder ? `Loading older ${unit}…`
             : view.olderError ? <>{view.olderError} <button type="button" className="link-btn" onClick={view.onRetryOlder}>Retry</button></>
-            : view.atStart ? 'First day on Binance'
+            : view.atStart ? (intra ? 'First candle on Binance' : 'First day on Binance')
             : <span className="muted">Scroll to zoom · drag to move</span>}
         </span>
       </div>
       <div ref={ref} className="chart-body">
         {width > 0 && renderChart(width)}
       </div>
-      <span className="sr-only">{hov ? `Showing ${formatDayUTC(sel.year, sel.month, sel.day)}` : 'Showing today'}</span>
+      <span className="sr-only">{hov ? `Showing ${stampOrDay(sel)}` : 'Showing the latest candle'}</span>
     </section>
   );
 
@@ -362,7 +394,7 @@ export function PriceChart(props: Props) {
     const lastY = Math.min(pad + PLOT_H, Math.max(pad, rawY));
     const priceInRange = rawY === lastY;
     const lastColor = latest.close >= latest.open ? UP : DOWN;
-    const labels = axisLabels(candles, slot, latest);
+    const labels = intra ? intradayLabels(candles, slot, interval) : axisLabels(candles, slot, latest);
     // Position lines: entry price of each open position (solid) and waiting limit order (dashed), Buy green / Sell red.
     // Off-range entries wait at the top / bottom edge with ↑ / ↓, like the price tag.
     const posLines = showPos ? positions.map((b) => {
@@ -383,7 +415,7 @@ export function PriceChart(props: Props) {
     return (
       <>
         <div className="plot-wrap" style={{ height: totalH }} tabIndex={0}
-          role="group" aria-roledescription="chart" aria-label="Price chart. Arrow keys pick a day, Shift + arrows move through time, plus and minus zoom."
+          role="group" aria-roledescription="chart" aria-label={`Price chart. Arrow keys pick a ${intra ? 'candle' : 'day'}, Shift + arrows move through time, plus and minus zoom.`}
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endPointer} onPointerCancel={endPointer}
           onPointerEnter={() => { plotRect.current = null; }} onPointerLeave={(e) => { if (e.pointerType === 'mouse') requestHover(null); }} onClick={onClick} onKeyDown={onKeyDown}>
           <svg width={width} height={totalH} className="chart-svg" aria-hidden="true">

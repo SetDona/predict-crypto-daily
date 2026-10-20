@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { CoinId, GraphMode } from '../lib/types';
+import { INTERVALS, type Interval } from '../lib/intervals';
 
 export interface ControlsValue {
   coin: CoinId;
@@ -23,6 +24,19 @@ export function ModeSwitch({ value, onChange }: { value: GraphMode; onChange: (m
       {MODES.map((m) => (
         <button key={m.id} type="button" className="seg-btn" aria-pressed={value === m.id} aria-label={m.label} title={m.label} onClick={() => onChange(m.id)}>
           {m.icon}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Candle period (1m … 1D). Intraday periods change the chart only; positions, forecast and the market bar stay daily. */
+export function IntervalSwitch({ value, onChange }: { value: Interval; onChange: (i: Interval) => void }) {
+  return (
+    <div className="segmented interval-switch" role="group" aria-label="Candle period">
+      {INTERVALS.map((i) => (
+        <button key={i.id} type="button" className="seg-btn" aria-pressed={value === i.id} title={i.id === '1d' ? 'Daily candles' : `${i.label} candles`} onClick={() => onChange(i.id)}>
+          {i.label}
         </button>
       ))}
     </div>

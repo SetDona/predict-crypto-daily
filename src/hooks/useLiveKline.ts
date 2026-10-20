@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { klineStreamUrl, parseWsKline } from '../api/binanceWs';
 import type { Candle } from '../lib/types';
+import type { Interval } from '../lib/intervals';
 import { latestEvery } from '../lib/throttle';
 
 export type LiveStatus = 'off' | 'connecting' | 'live' | 'reconnecting' | 'offline';
@@ -10,6 +11,8 @@ export interface LiveState {
   candle: Candle | null;
   /** Symbol the candle belongs to, so a previous coin's tick is never merged into a new coin. */
   symbol: string | null;
+  /** Interval the candle belongs to (the chart's period can change while a tick is on its way). */
+  interval: Interval | null;
   /** When the last message arrived (ms), for "updated 3s ago". */
   lastUpdate: number | null;
   /** Reconnect attempts since the last successful connection. */
@@ -21,18 +24,18 @@ const UI_EVERY_MS = 1000; // at most one candle update per second reaches React
 const MAX_BACKOFF_MS = 30_000;
 
 /**
- * Streams today's daily candle for `symbol` while `enabled`.
+ * Streams the forming candle (today's daily one by default) for `symbol` while `enabled`.
  * Reconnects with exponential backoff (+ jitter), on the browser's `online` event, and when the stream goes silent.
  * `onReconnected` fires after every reconnection (not the first connect) so the caller can refetch and fill the gap.
  */
-export function useLiveKline(symbol: string, enabled: boolean, onReconnected: () => void): LiveState {
-  const [state, setState] = useState<LiveState>({ status: 'off', candle: null, symbol: null, lastUpdate: null, attempt: 0 });
+export function useLiveKline(symbol: string, enabled: boolean, onReconnected: () => void, interval: Interval = '1d'): LiveState {
+  const [state, setState] = useState<LiveState>({ status: 'off', candle: null, symbol: null, interval: null, lastUpdate: null, attempt: 0 });
   const onReconnectedRef = useRef(onReconnected);
   onReconnectedRef.current = onReconnected;
 
   useEffect(() => {
     if (!enabled) {
-      setState({ status: 'off', candle: null, symbol: null, lastUpdate: null, attempt: 0 });
+      setState({ status: 'off', candle: null, symbol: null, interval: null, lastUpdate: null, attempt: 0 });
       return;
     }
     let ws: WebSocket | null = null;
@@ -42,16 +45,16 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
     let lastMsg = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-    setState({ status: 'connecting', candle: null, symbol: null, lastUpdate: null, attempt: 0 });
+    setState({ status: 'connecting', candle: null, symbol: null, interval: null, lastUpdate: null, attempt: 0 });
     const toUi = latestEvery<{ candle: Candle; at: number }>(UI_EVERY_MS, ({ candle, at }) => {
-      if (!disposed) setState((s) => ({ ...s, status: 'live', candle, symbol, lastUpdate: at }));
+      if (!disposed) setState((s) => ({ ...s, status: 'live', candle, symbol, interval, lastUpdate: at }));
     });
 
     const connect = () => {
       if (disposed) return;
       clearTimeout(retryTimer);
       ws?.close();
-      const sock = new WebSocket(klineStreamUrl(symbol));
+      const sock = new WebSocket(klineStreamUrl(symbol, undefined, interval));
       ws = sock;
       sock.onopen = () => {
         if (disposed || ws !== sock) return;
@@ -64,7 +67,7 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
       };
       sock.onmessage = (ev) => {
         if (disposed || ws !== sock) return;
-        const candle = parseWsKline(String(ev.data), symbol);
+        const candle = parseWsKline(String(ev.data), symbol, interval);
         if (!candle) return;
         lastMsg = Date.now();
         toUi.push({ candle, at: lastMsg });
@@ -110,7 +113,7 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
       window.removeEventListener('offline', onOffline);
       ws?.close();
     };
-  }, [symbol, enabled]);
+  }, [symbol, enabled, interval]);
 
   return state;
 }

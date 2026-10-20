@@ -1,4 +1,5 @@
 import type { Candle } from '../lib/types';
+import type { Interval } from '../lib/intervals';
 
 /**
  * Binance USDⓈ-M futures market streams. WebSockets aren't subject to CORS, so the browser connects directly.
@@ -8,8 +9,8 @@ import type { Candle } from '../lib/types';
 export const WS_BASE: string =
   (import.meta.env?.VITE_BINANCE_WS as string | undefined) ?? 'wss://fstream.binance.com/market/ws';
 
-export function klineStreamUrl(symbol: string, base: string = WS_BASE): string {
-  return `${base}/${symbol.toLowerCase()}@kline_1d`;
+export function klineStreamUrl(symbol: string, base: string = WS_BASE, interval: Interval = '1d'): string {
+  return `${base}/${symbol.toLowerCase()}@kline_${interval}`;
 }
 
 /** One connection for several symbols: wss://…/market/stream?streams=btcusdt@kline_1d/xauusdt@kline_1d */
@@ -38,14 +39,14 @@ export interface WsKlineEvent {
 }
 
 /** Parse one stream message into a Candle, or null if it isn't a daily kline for `symbol`. */
-export function parseWsKline(raw: string, symbol: string): Candle | null {
+export function parseWsKline(raw: string, symbol: string, interval: Interval = '1d'): Candle | null {
   let msg: WsKlineEvent;
   try {
     msg = JSON.parse(raw);
   } catch {
     return null;
   }
-  return msg?.s === symbol.toUpperCase() ? candleFromEvent(msg) : null;
+  return msg?.s === symbol.toUpperCase() ? candleFromEvent(msg, interval) : null;
 }
 
 /** Parse a combined-stream message ({ stream, data }) into its symbol and Candle. */
@@ -59,8 +60,8 @@ export function parseCombinedKline(raw: string): { symbol: string; candle: Candl
   }
 }
 
-function candleFromEvent(msg: WsKlineEvent): Candle | null {
-  if (msg?.e !== 'kline' || !msg.k || msg.k.i !== '1d') return null;
+function candleFromEvent(msg: WsKlineEvent, interval: Interval = '1d'): Candle | null {
+  if (msg?.e !== 'kline' || !msg.k || msg.k.i !== interval) return null;
   const k = msg.k;
   const d = new Date(k.t);
   const c: Candle = {

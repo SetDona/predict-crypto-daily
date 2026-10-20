@@ -426,6 +426,12 @@ export function PriceChart(props: Props) {
                 {tagYs.every((ty) => Math.abs(y(v) - ty) > TAG_H) && <text x={plotW + GAP} y={y(v) + 4} className="axis-text">{fmtPrice(v)}</text>}
               </g>
             ))}
+            {/* P/L zone: between an open position's entry line and the live price line, green in profit, red in loss
+                (same net as the tag, fees included). Behind the candles; waiting limit orders have no zone. */}
+            {posLines.map(({ b, py, net }) => {
+              if (b.status !== 'open' || net == null || Math.abs(py - lastY) < 0.5) return null;
+              return <rect key={`zone-${b.id}`} x={0} y={Math.min(py, lastY)} width={plotW} height={Math.abs(py - lastY)} fill={net >= 0 ? GREEN : RED} opacity={0.14} />;
+            })}
             {hov && <rect x={x(hover!) - markW / 2} y={pad} width={markW} height={PLOT_H} fill="rgba(139,148,158,0.13)" />}
 
             {/* Candles as a few merged paths (wicks and bodies per colour) instead of two elements per day: at 1,000

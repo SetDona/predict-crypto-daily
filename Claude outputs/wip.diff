@@ -1,0 +1,242 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 165e70f..e932652 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -161,7 +161,7 @@ export default function App() {
+           </div>
+           <div className="header-actions">
+             <HeaderClock />
+-            <WalletButton bets={wallet.bets} start={wallet.start} onOpen={() => setWalletOpen(true)} />
++            <WalletButton bets={wallet.bets} start={wallet.start} liveByCoin={liveByCoin} onOpen={() => setWalletOpen(true)} />
+           </div>
+         </header>
+ 
+diff --git a/src/components/MyPositions.tsx b/src/components/MyPositions.tsx
+index c745603..26aab40 100644
+--- a/src/components/MyPositions.tsx
++++ b/src/components/MyPositions.tsx
+@@ -1,6 +1,8 @@
+ import { memo, useState } from 'react';
+ import type { Candle, CoinId } from '../lib/types';
+-import type { Bet, LivePrice } from '../lib/bets';
++import { livePriceOf, openTotals, type Bet, type LivePrice } from '../lib/bets';
++import { fmtMoneyDiff } from '../lib/format';
++import { GREEN, RED } from '../lib/colors';
+ import { Positions, loadView, saveView, type PositionsView } from './Positions';
+ import { ViewToggle } from './ViewToggle';
+ import { OrderHistory } from './OrderHistory';
+@@ -29,6 +31,8 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
+   // Open positions and waiting limit orders; closed and cancelled ones are in Order History.
+   const open = bets.filter((b) => b.status === 'open' || b.status === 'pending').sort((a, b) => b.placedAt - a.placedAt);
+   const closedCount = bets.length - open.length;
++  // The open positions' total: the same number the wallet shows as "Open positions" (sum of the Total column).
++  const openNow = openTotals(open, (b) => livePriceOf(b, liveByCoin));
+   const tabs: { id: Tab; label: string; count: number }[] = [
+     { id: 'open', label: 'My Positions', count: open.length },
+     { id: 'history', label: 'Order History', count: closedCount },
+@@ -45,6 +49,11 @@ export const MyPositions = memo(function MyPositions({ bets, coin, liveByCoin, o
+             </button>
+           ))}
+         </div>
++        {tab === 'open' && openNow.priced > 0 && (
++          <span className="pos-sum small" title="Sum of the Total column: what your open positions would add to the wallet if you closed them all now. The wallet shows the same number.">
++            Open total <span className="mono" style={{ color: openNow.unrealized > 0 ? GREEN : openNow.unrealized < 0 ? RED : undefined }}>≈ {fmtMoneyDiff(openNow.unrealized, 100)}</span>
++          </span>
++        )}
+         <ViewToggle view={view} onChange={(v) => { setView(v); saveView(v); }} />
+       </div>
+       <div id="pos-panel" role="tabpanel" aria-labelledby={`pos-tab-${tab}`}>
+diff --git a/src/components/Wallet.tsx b/src/components/Wallet.tsx
+index 1fe6428..abe3960 100644
+--- a/src/components/Wallet.tsx
++++ b/src/components/Wallet.tsx
+@@ -1,5 +1,5 @@
+ import { useEffect, useMemo, useRef, useState } from 'react';
+-import { DEFAULT_START, costsAt, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice } from '../lib/bets';
++import { DEFAULT_START, costsAt, livePriceOf, openTotals, stopPrice, FUTURES_RATES, isValidStart, summarize, targetPrice, type Bet, type CostRates, type CostSettings, type LivePrice, type OpenTotals, type WalletSummary } from '../lib/bets';
+ import { fmtBalance, fmtLocalDateTime, fmtMoneyDiff, fmtPrice, fmtQty, fmtUsd, formatMoney } from '../lib/format';
+ import { formatDayUTC } from '../lib/dates';
+ import { GREEN, RED } from '../lib/colors';
+@@ -9,15 +9,35 @@ import { CostLine, pctRate, REASON } from './Positions';
+ 
+ const tone = (v: number) => (v > 0 ? GREEN : v < 0 ? RED : undefined);
+ 
+-/** Header button: the wallet balance (starting balance + settled results) and how many are still open. */
+-export function WalletButton({ bets, start, onOpen }: { bets: Bet[]; start: number; onOpen: () => void }) {
++/**
++ * The wallet's three numbers, like Binance, all from the same calculation as My Positions:
++ * - balance: start + closed results (what's actually settled)
++ * - open: the open positions' "≈ total if closed now", the sum of the Total column
++ * - equity = balance + open: what the wallet would hold if everything were closed now
++ */
++export function walletNow(bets: Bet[], start: number, liveByCoin: Record<string, LivePrice>): { s: WalletSummary; open: OpenTotals; equity: number } {
+   const s = summarize(bets, start);
++  const open = openTotals(bets, (b) => livePriceOf(b, liveByCoin));
++  return { s, open, equity: Math.round((s.balance + open.unrealized) * 100) / 100 };
++}
++
++/** Header button: equity (balance + open positions now), and the open positions' result next to it. */
++export function WalletButton({ bets, start, liveByCoin, onOpen }: { bets: Bet[]; start: number; liveByCoin: Record<string, LivePrice>; onOpen: () => void }) {
++  const { s, open, equity } = walletNow(bets, start, liveByCoin);
++  const hasOpen = s.open > 0;
++  const tip = hasOpen
++    ? `Balance ${fmtBalance(s.balance)} (closed trades) ${open.unrealized >= 0 ? '+' : '−'} open positions ≈ ${fmtBalance(Math.abs(open.unrealized))} = ${fmtBalance(equity)} if you closed everything now. Available ${fmtBalance(s.available)}.`
++    : `Balance ${fmtBalance(s.balance)} · started at ${fmtBalance(start)} · result ${formatMoney(s.pnl)}`;
+   return (
+-    <button type="button" className="wallet-btn" onClick={onOpen} aria-haspopup="dialog"
+-      title={`Started at ${fmtBalance(start)} · result ${formatMoney(s.pnl)}`}>
++    <button type="button" className="wallet-btn" onClick={onOpen} aria-haspopup="dialog" title={tip}>
+       <span className="wallet-label">Wallet</span>
+-      <span className="mono wallet-balance" style={{ color: tone(s.pnl) }}>{fmtBalance(s.balance)}</span>
+-      {s.open + s.pending > 0 && <span className="wallet-open">{s.open > 0 ? `${s.open} open` : ''}{s.open > 0 && s.pending > 0 ? ' · ' : ''}{s.pending > 0 ? `${s.pending} waiting` : ''}</span>}
++      <span className="mono wallet-balance" style={{ color: tone(equity - start) }}>{hasOpen && open.priced > 0 ? '≈ ' : ''}{fmtBalance(equity)}</span>
++      {s.open + s.pending > 0 && (
++        <span className="wallet-open">
++          {hasOpen ? <>{s.open} open{open.priced > 0 && <> <span className="mono" style={{ color: tone(open.unrealized) }}>{fmtMoneyDiff(open.unrealized, 100)}</span></>}</> : ''}
++          {hasOpen && s.pending > 0 ? ' · ' : ''}{s.pending > 0 ? `${s.pending} waiting` : ''}
++        </span>
++      )}
+     </button>
+   );
+ }
+@@ -66,7 +86,7 @@ export function WalletDrawer(props: {
+ 
+   const coins = useMemo(() => [...new Set(bets.map((b) => b.coin))].sort(), [bets]);
+   const shown = coinFilter === 'all' ? bets : bets.filter((b) => b.coin === coinFilter);
+-  const total = summarize(bets, start);
++  const { s: total, open: openNow, equity } = walletNow(bets, start, liveByCoin);
+   const s = summarize(shown);
+   const open = shown.filter((b) => b.status === 'open').sort((a, b) => b.placedAt - a.placedAt);
+   const settled = shown.filter((b) => b.status === 'settled').sort((a, b) => (b.settledAt ?? 0) - (a.settledAt ?? 0));
+@@ -102,11 +122,18 @@ export function WalletDrawer(props: {
+           </button>
+         </div>
+ 
+-        <div className="drawer-balance mono">{fmtBalance(total.balance)}</div>
++        {/* Equity = balance (closed trades) + open positions now; the same numbers as the header and My Positions. */}
++        <div className="drawer-balance mono" style={{ color: tone(equity - start) }}>{total.open > 0 && openNow.priced > 0 ? '≈ ' : ''}{fmtBalance(equity)}</div>
+         <div className="drawer-stats small">
+-          <span className="mono" style={{ color: tone(total.pnl) }}>{formatMoney(total.pnl)}</span>
++          <span className="mono" style={{ color: tone(equity - start) }}>{formatMoney(equity - start)}</span>
+           <span className="muted"> since {startedAt ? `reset on ${fmtLocalDateTime(startedAt)}` : 'start'} · started with {fmtBalance(start)}</span>
+         </div>
++        <dl className="wallet-breakdown small">
++          <div><dt>Balance <span className="dim">closed trades</span></dt><dd className="mono">{fmtBalance(total.balance)}</dd></div>
++          <div><dt>Open positions <span className="dim">≈ if closed now</span></dt>
++            <dd className="mono" style={{ color: tone(openNow.unrealized) }}>{total.open ? fmtMoneyDiff(openNow.unrealized, 100) : '—'}{openNow.unpriced > 0 && <span className="dim"> +{openNow.unpriced} waiting for a price</span>}</dd></div>
++          <div className="wallet-breakdown-total"><dt>= If you closed everything now</dt><dd className="mono">{fmtBalance(equity)}</dd></div>
++        </dl>
+         <div className="drawer-stats muted small">
+           Available <span className="mono">{fmtBalance(total.available)}</span> · in margin <span className="mono">{fmtBalance(total.inUse)}</span>
+         </div>
+@@ -258,8 +285,9 @@ function CostSettingsForm({ costs, setCosts }: { costs: CostSettings; setCosts:
+         })}
+       </div>
+       <p className="muted small cost-help">
+-        High = long, Low = short. Taker to open and to close at the day end or early; maker when the target fills (a limit
+-        take-profit). Funding at 00:00, 08:00 and 16:00 UTC on entry × amount: longs pay, shorts receive when it’s positive.
++        Buy = long, Sell = short. Taker to open a market order and to close at the day end, at the SL or early; maker to
++        open a limit order and when the TP fills. Funding at 00:00, 08:00 and 16:00 UTC on entry × amount: longs pay,
++        shorts receive when it’s positive.
+         The real funding rate changes every 8 h; this uses a fixed one. Changes apply to new predictions only.
+         {!isDefault && (
+           <>
+diff --git a/src/lib/bets.test.ts b/src/lib/bets.test.ts
+index 92ab9ba..ba05d9b 100644
+--- a/src/lib/bets.test.ts
++++ b/src/lib/bets.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { applyMinutes, applyTick, cancelOrder, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
++import { applyMinutes, applyTick, cancelOrder, openTotals, costsAt, editTpSl, stopPrice, targetPrice, createBet, DEFAULT_COSTS, fundingCount, FUTURES_RATES, parseBets, liquidationPrice, openResultAt, parseCostSettings, parseLeverage, parseWalletStart, pnlAt, summarize, type Bet } from './bets';
+ import type { Candle } from './types';
+ 
+ const MIN = 60_000;
+@@ -511,3 +511,26 @@ describe('limit orders (set the entry price, fill later)', () => {
+     expect(parseBets(JSON.stringify([{ ...b, type: 'stop' }]))).toHaveLength(0);
+   });
+ });
++
++describe('wallet and positions stay in sync', () => {
++  it('open total = sum of each position\'s "≈ total if closed now", rounded per row like the table', () => {
++    const live = liveCandle(2015, 2015, 1990);
++    const a = createBet({ coin: 'ETH', side: 'high', qty: 1, live, rates: FUTURES_RATES, leverage: 10, now: placedAt }, []) as Bet;
++    const b = createBet({ coin: 'BTC', side: 'low', qty: 0.333, live: { ...live, close: 86000.123 }, rates: FUTURES_RATES, leverage: 10, now: placedAt }, []) as Bet;
++    const at = placedAt + 5 * MIN;
++    const prices: Record<string, number> = { ETH: 2031.37, BTC: 85911.77 };
++    const rows = [a, b].map((x) => Math.round(costsAt(x, prices[x.coin], at).net * 100) / 100);
++    const t = openTotals([a, b], (x) => prices[x.coin], at);
++    expect(t.unrealized).toBeCloseTo(rows[0] + rows[1], 10);
++    expect(t).toMatchObject({ priced: 2, unpriced: 0 });
++    // closing everything at those prices would move the wallet by exactly that much (to the cent)
++  });
++
++  it('skips waiting orders and closed positions, and counts positions still waiting for a price', () => {
++    const live = liveCandle(2015, 2015, 1990);
++    const open = createBet({ coin: 'ETH', side: 'high', qty: 1, live, now: placedAt }, []) as Bet;
++    const pending = createBet({ coin: 'ETH', side: 'low', qty: 1, limit: 2100, live, now: placedAt }, []) as Bet;
++    const t = openTotals([open, pending], () => null, placedAt + MIN);
++    expect(t).toMatchObject({ unrealized: 0, priced: 0, unpriced: 1 });
++  });
++});
+diff --git a/src/lib/bets.ts b/src/lib/bets.ts
+index 4323f26..0fcfb80 100644
+--- a/src/lib/bets.ts
++++ b/src/lib/bets.ts
+@@ -461,6 +461,38 @@ export function closeBet(b: Bet, price: number, now: number = Date.now()): Bet {
+   return settle(b, price, now, 'manual');
+ }
+ 
++/** The live price to value an open position at: its coin's live candle, only if it's the position's own day. */
++export function livePriceOf(b: Pick<Bet, 'coin' | 'dayOpen'>, liveByCoin: Record<string, LivePrice>): number | null {
++  const lp = liveByCoin[b.coin];
++  return lp && lp.candle.openTime === b.dayOpen ? lp.candle.close : null;
++}
++
++export interface OpenTotals {
++  /**
++   * Sum of the open positions' "≈ total if closed now" (price move − fee open − fee close at taker ± funding so far),
++   * each rounded to the cent first: exactly the sum of the Total column in My Positions.
++   */
++  unrealized: number;
++  /** Open positions valued / still waiting for a live price (their total isn't in `unrealized` yet). */
++  priced: number;
++  unpriced: number;
++}
++
++/** What the open positions would add to the wallet if all were closed now. Waiting limit orders add nothing. */
++export function openTotals(bets: Bet[], priceOf: (b: Bet) => number | null, now: number = Date.now()): OpenTotals {
++  let unrealized = 0;
++  let priced = 0;
++  let unpriced = 0;
++  for (const b of bets) {
++    if (b.status !== 'open') continue;
++    const p = priceOf(b);
++    if (p == null) { unpriced++; continue; }
++    unrealized += round2(costsAt(b, p, now).net);
++    priced++;
++  }
++  return { unrealized: round2(unrealized), priced, unpriced };
++}
++
+ export interface WalletSummary {
+   /** Starting balance + the sum of settled results. */
+   balance: number;
+diff --git a/src/styles.css b/src/styles.css
+index 78ebe77..237b667 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -474,3 +474,13 @@ button, select, input { font: inherit; }
+ /* Why "Create Order" is disabled, or what just happened: directly under the button. */
+ .ticket-alert { line-height: 1.45; margin-top: -4px; }
+ .link-btn.inline-link { min-height: 0; padding: 0; font-size: inherit; text-decoration: underline; }
++
++/* Wallet breakdown (drawer): balance + open positions = if closed now */
++.wallet-breakdown { display: grid; gap: 4px; margin: 4px 0 2px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg); }
++.wallet-breakdown > div { display: flex; justify-content: space-between; gap: 12px; }
++.wallet-breakdown dt { color: var(--muted); }
++.wallet-breakdown dd { margin: 0; }
++.wallet-breakdown-total { padding-top: 4px; border-top: 1px solid var(--grid); font-weight: 600; }
++.wallet-breakdown-total dt { color: var(--text-2); }
++/* Open total next to the positions tabs */
++.pos-sum { margin-left: auto; margin-right: 8px; color: var(--muted); }

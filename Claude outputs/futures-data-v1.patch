@@ -1,0 +1,673 @@
+diff --git a/.env.example b/.env.example
+index 6b3021c..002c601 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,8 +1,8 @@
+-# Base URL for Binance market data.
++# Base URL for Binance USDⓈ-M futures market data (/fapi/v1/...).
+ # Dev default (/binance) goes through the Vite proxy in vite.config.ts.
+ # For a production build, point it at the public host directly:
+-# VITE_BINANCE_BASE=https://data-api.binance.vision
++# VITE_BINANCE_BASE=https://fapi.binance.com
+ VITE_BINANCE_BASE=/binance
+ 
+ # Live stream (WebSocket). Browsers connect directly; no proxy needed.
+-# VITE_BINANCE_WS=wss://data-stream.binance.vision/ws
++# VITE_BINANCE_WS=wss://fstream.binance.com/market/ws
+diff --git a/README.md b/README.md
+index 0d26ce8..d618016 100644
+--- a/README.md
++++ b/README.md
+@@ -12,9 +12,12 @@ npm test           # unit tests (dates, parsing, formatting, forecast/backtest)
+ npm run build      # type-check + production build into dist/
+ ```
+ 
+-In development, requests to `/binance/...` are proxied to `https://data-api.binance.vision`
+-(see `vite.config.ts`), so you don't run into CORS problems. For a production build, set
+-`VITE_BINANCE_BASE=https://data-api.binance.vision` (see `.env.example`) or put your own proxy in front.
++Prices come from **Binance USDⓈ-M Futures** (the market the positions simulate), not spot. That's why futures-only
++pairs such as **XAUUSDT** (gold), XAGUSDT and the oil contracts are available, and why some coins are listed per 1000
++(`1000SHIB`, `1000PEPE`). In development, requests to `/binance/...` are proxied to `https://fapi.binance.com`
++(see `vite.config.ts`). For a production build, set `VITE_BINANCE_BASE=https://fapi.binance.com` (it allows CORS;
++see `.env.example`) or put your own proxy in front. The coin picker searches every trading USDT perpetual from
++`GET /fapi/v1/exchangeInfo` (loaded once, the first time the picker opens; TradFi pairs are tagged).
+ 
+ ## How it works
+ 
+@@ -44,7 +47,8 @@ tomorrow's estimated open (today's live price). It uses the coin's own last ~62
+ forecast never uses future data (there's a test for this). Hover the line for the exact date window.
+ 
+ **Live stream.** Today's candle streams from
+-`wss://data-stream.binance.vision/ws/<symbol>@kline_1d` (Binance pushes it about every 2 s). The stream reconnects
++`wss://fstream.binance.com/market/ws/<symbol>@kline_1d` (Binance pushes it about every 250 ms; the app passes at most one
++update a second to the page). The old `wss://fstream.binance.com/ws/...` path no longer delivers kline streams. The stream reconnects
+ with exponential backoff, when the browser comes back online, and when it goes silent for 20 s. After each
+ reconnect it refetches in the background to fill any gap. At midnight UTC the closed candle is finalised and
+ the new day is appended. There's no status badge; instead, placing a prediction is disabled whenever the live price is stale. The stream always feeds the forecast (tomorrow's estimated open); the chart and tiles only change
+@@ -80,8 +84,8 @@ at that moment.
+   Binance USDⓈ-M Futures. Fees are charged on `price × amount`: taker (0.05%) to open, maker (0.02%) when the target
+   fills (a limit take-profit), taker when it ends at the day close or you close it. Funding is charged at 00:00,
+   08:00 and 16:00 UTC while a bet is open, on `entry × amount` at a fixed rate (default 0.01% per 8 h): longs pay,
+-  shorts receive. The real funding rate changes every period and isn't available here (fapi.binance.com), so it's an
+-  estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
++  shorts receive. The real funding rate changes every period; it's available from `GET /fapi/v1/fundingRate` but
++  isn't used yet, so this is an estimate. Each bet keeps the rates it was placed with (`rates`); results show the net, with fees and funding under it.
+   Settings are in `localStorage` (`pcd.costs.v1`). Bets placed before this feature have no costs.
+ - Status: **Betting** while open; once settled **Win** or **Lose** by the money result after costs (a close above the
+   entry on a Buy is a win even without a TP, as long as it covers the fees).
+@@ -137,7 +141,7 @@ Binance daily candles open at 00:00 UTC, which is 07:00 in Phnom Penh (UTC+7). D
+   Order History can be bookmarked or opened in a new browser tab. Order History lists every closed position (list or
+   grid) with filters (coin, side, result, how it ended, period) and totals (win rate, net result, fees, funding,
+   best/worst).
+-- **Clocks**: your local time, Binance time (UTC, synced with `GET /api/v3/time` every 10 minutes; marked `*` until
++- **Clocks**: your local time, Binance time (UTC, synced with `GET /fapi/v1/time` every 10 minutes; marked `*` until
+   the first sync) and a countdown to the UTC day close, when daily candles close and open positions settle.
+ - **Order ticket**: Buy (long) / Sell (short) buttons, then optional TP and SL, amount and leverage, *Create Order*, and a summary of
+   value, margin, liquidation price, opening fee, win at TP, loss at SL, funding per 8 h and available balance.
+diff --git a/scripts/backtest.real.test.ts b/scripts/backtest.real.test.ts
+index 9bfe6b5..d790a8f 100644
+--- a/scripts/backtest.real.test.ts
++++ b/scripts/backtest.real.test.ts
+@@ -4,7 +4,7 @@
+  * estimate built on the 30 days before it, and let it run to TP, SL, liquidation or the day close.
+  * Hourly candles decide what was hit first; if TP and SL fall in the same hour, the SL counts (worst case, like the app).
+  * Skipped by `npm test`. Run with:
+- *   REAL=1 VITE_BINANCE_BASE=https://data-api.binance.vision npx vitest run scripts/backtest.real.test.ts
++ *   REAL=1 VITE_BINANCE_BASE=https://fapi.binance.com npx vitest run scripts/backtest.real.test.ts
+  * Writes scripts/out/backtest-<date>.json.
+  */
+ import { describe, it } from 'vitest';
+diff --git a/scripts/realdata.real.test.ts b/scripts/realdata.real.test.ts
+index 94a67c6..10f9c8a 100644
+--- a/scripts/realdata.real.test.ts
++++ b/scripts/realdata.real.test.ts
+@@ -1,7 +1,7 @@
+ /**
+  * Real-data check: runs the app's own settlement code against real Binance candles.
+  * Skipped by `npm test`. Run with:
+- *   REAL=1 VITE_BINANCE_BASE=https://data-api.binance.vision NODE_USE_ENV_PROXY=1 npx vitest run scripts/realdata.real.test.ts
++ *   REAL=1 VITE_BINANCE_BASE=https://fapi.binance.com NODE_USE_ENV_PROXY=1 npx vitest run scripts/realdata.real.test.ts
+  */
+ import { describe, it, expect } from 'vitest';
+ import { fetchKlines, fetchServerTime } from '../src/api/binance';
+diff --git a/src/api/binance.test.ts b/src/api/binance.test.ts
+index 234e289..8d52378 100644
+--- a/src/api/binance.test.ts
++++ b/src/api/binance.test.ts
+@@ -1,5 +1,5 @@
+ import { beforeEach, describe, expect, it } from 'vitest';
+-import { BinanceError, clearCache, fetchMonthWithHistory, parseKline, type RawKline } from './binance';
++import { BinanceError, clearCache, fetchMonthWithHistory, parseFuturesSymbols, parseKline, type RawKline } from './binance';
+ 
+ const DAY = 86_400_000;
+ 
+@@ -54,11 +54,37 @@ describe('fetchMonthWithHistory', () => {
+ describe('combined stream (live prices for other coins)', () => {
+   it('builds one URL for several coins and reads wrapped messages', async () => {
+     const { combinedKlineUrl, parseCombinedKline } = await import('./binanceWs');
+-    expect(combinedKlineUrl(['BTCUSDT', 'SOLUSDT'], 'wss://data-stream.binance.vision/ws'))
+-      .toBe('wss://data-stream.binance.vision/stream?streams=btcusdt@kline_1d/solusdt@kline_1d');
++    expect(combinedKlineUrl(['BTCUSDT', 'XAUUSDT'], 'wss://fstream.binance.com/market/ws'))
++      .toBe('wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1d/xauusdt@kline_1d');
+     const t = Date.UTC(2026, 9, 4);
+     const raw = JSON.stringify({ stream: 'btcusdt@kline_1d', data: { e: 'kline', E: 1, s: 'BTCUSDT', k: { t, T: t + DAY - 1, s: 'BTCUSDT', i: '1d', o: '60000', c: '60150', h: '60200', l: '59900', v: '5', x: false } } });
+     expect(parseCombinedKline(raw)).toMatchObject({ symbol: 'BTCUSDT', candle: { close: 60150, live: true } });
+     expect(parseCombinedKline('junk')).toBeNull();
+   });
+ });
++
++describe('parseFuturesSymbols', () => {
++  const sym = (symbol: string, baseAsset: string, contractType = 'PERPETUAL', status = 'TRADING', quoteAsset = 'USDT') =>
++    ({ symbol, baseAsset, quoteAsset, contractType, status });
++  it('keeps trading USDT perpetuals (crypto and TradFi) and drops the rest', () => {
++    const list = parseFuturesSymbols({
++      symbols: [
++        sym('XAUUSDT', 'XAU', 'TRADIFI_PERPETUAL'),
++        sym('BTCUSDT', 'BTC'),
++        sym('1000SHIBUSDT', '1000SHIB'),
++        sym('TONUSDT', 'TON', 'PERPETUAL', 'SETTLING'),
++        sym('BTCUSDT_261225', 'BTC', 'CURRENT_QUARTER'),
++        sym('ETHUSDC', 'ETH', 'PERPETUAL', 'TRADING', 'USDC'),
++      ],
++    });
++    expect(list).toEqual([
++      { coin: '1000SHIB', kind: 'crypto' },
++      { coin: 'BTC', kind: 'crypto' },
++      { coin: 'XAU', kind: 'tradfi' },
++    ]);
++  });
++  it('copes with a missing or empty body', () => {
++    expect(parseFuturesSymbols(undefined)).toEqual([]);
++    expect(parseFuturesSymbols({})).toEqual([]);
++  });
++});
+diff --git a/src/api/binance.ts b/src/api/binance.ts
+index 3e612c1..17dc561 100644
+--- a/src/api/binance.ts
++++ b/src/api/binance.ts
+@@ -1,6 +1,10 @@
+ import type { Candle } from '../lib/types';
+ import { DAY_MS, monthRangeUTC } from '../lib/dates';
+ 
++/**
++ * Binance USDⓈ-M futures market data (`/fapi/v1/...`). In dev, `/binance` is proxied to https://fapi.binance.com
++ * (vite.config.ts); a production build can point VITE_BINANCE_BASE straight at it (it allows CORS).
++ */
+ const BASE: string = (import.meta.env?.VITE_BINANCE_BASE as string | undefined) ?? '/binance';
+ 
+ /** Raw kline row as Binance returns it: numbers for times, strings for prices. */
+@@ -42,7 +46,11 @@ export function parseKline(row: RawKline, now: number = Date.now()): Candle {
+ function errorFor(status: number, body?: { code?: number; msg?: string }, symbol?: string): BinanceError {
+   // Binance answers an unknown pair with HTTP 400 and {"code":-1121,"msg":"Invalid symbol."}
+   if (status === 400 && body?.code === -1121) {
+-    return new BinanceError(`${symbol ?? 'This pair'} isn't traded on Binance spot. Check the spelling.`, 'invalid-symbol', status);
++    return new BinanceError(
++      `${symbol ?? 'This pair'} isn't a Binance USDⓈ-M futures pair. Check the spelling (some coins are listed per 1000, e.g. 1000SHIB).`,
++      'invalid-symbol',
++      status,
++    );
+   }
+   if (status === 429 || status === 418) {
+     return new BinanceError('Binance is rate-limiting requests. Wait a minute and retry.', 'rate-limited', status);
+@@ -77,7 +85,7 @@ export async function fetchKlines(q: KlineQuery, fetchImpl: typeof fetch = fetch
+   });
+   let res: Response;
+   try {
+-    res = await fetchImpl(`${BASE}/api/v3/klines?${params}`, { signal: q.signal });
++    res = await fetchImpl(`${BASE}/fapi/v1/klines?${params}`, { signal: q.signal });
+   } catch (e) {
+     if ((e as Error).name === 'AbortError') throw e;
+     throw new BinanceError('Could not reach Binance. Check your connection and retry.', 'network');
+@@ -156,11 +164,58 @@ export async function fetchRecentDays(
+   );
+ }
+ 
+-/** Binance's server time in ms (GET /api/v3/time). Used to show "Binance time" and the UTC day close accurately. */
++/** Binance's server time in ms (GET /fapi/v1/time). Used to show "Binance time" and the UTC day close accurately. */
+ export async function fetchServerTime(signal?: AbortSignal): Promise<number> {
+-  const res = await fetch(`${BASE}/api/v3/time`, { signal });
++  const res = await fetch(`${BASE}/fapi/v1/time`, { signal });
+   if (!res.ok) throw new BinanceError(`Binance time request failed (HTTP ${res.status}).`, 'server', res.status);
+   const body = (await res.json()) as { serverTime?: number };
+   if (typeof body.serverTime !== 'number') throw new BinanceError('Binance time response was malformed.', 'server');
+   return body.serverTime;
+ }
++
++/** One tradable USDT-margined perpetual, as the coin picker needs it. */
++export interface FuturesSymbol {
++  /** Base asset as the app uses it, e.g. "BTC", "1000SHIB", "XAU". */
++  coin: string;
++  /** Crypto perpetual, or a TradFi one (gold, silver, oil…). */
++  kind: 'crypto' | 'tradfi';
++}
++
++interface RawExchangeSymbol {
++  symbol: string;
++  baseAsset: string;
++  quoteAsset: string;
++  contractType: string;
++  status: string;
++  underlyingType?: string;
++}
++
++/**
++ * Pick the pairs the app can use from GET /fapi/v1/exchangeInfo: quote USDT, perpetual (crypto or TradFi),
++ * status TRADING (so SETTLING / delisted ones are left out). Sorted by coin.
++ */
++export function parseFuturesSymbols(body: { symbols?: RawExchangeSymbol[] } | undefined, quote = 'USDT'): FuturesSymbol[] {
++  const out: FuturesSymbol[] = [];
++  for (const s of body?.symbols ?? []) {
++    if (s.quoteAsset !== quote || s.status !== 'TRADING') continue;
++    if (s.contractType !== 'PERPETUAL' && s.contractType !== 'TRADIFI_PERPETUAL') continue;
++    if (s.symbol !== `${s.baseAsset}${quote}`) continue;
++    out.push({ coin: s.baseAsset, kind: s.contractType === 'TRADIFI_PERPETUAL' ? 'tradfi' : 'crypto' });
++  }
++  return out.sort((a, b) => a.coin.localeCompare(b.coin));
++}
++
++let symbolsPromise: Promise<FuturesSymbol[]> | null = null;
++
++/** Every tradable USDT perpetual. Fetched once per session (the response is ~1 MB); a failure can be retried. */
++export function fetchFuturesSymbols(fetchImpl: typeof fetch = fetch): Promise<FuturesSymbol[]> {
++  symbolsPromise ??= (async () => {
++    const res = await fetchImpl(`${BASE}/fapi/v1/exchangeInfo`);
++    if (!res.ok) throw errorFor(res.status, await res.json().catch(() => undefined));
++    return parseFuturesSymbols(await res.json());
++  })().catch((e) => {
++    symbolsPromise = null;
++    throw e;
++  });
++  return symbolsPromise;
++}
+diff --git a/src/api/binanceWs.ts b/src/api/binanceWs.ts
+index 6d402f1..c26d776 100644
+--- a/src/api/binanceWs.ts
++++ b/src/api/binanceWs.ts
+@@ -1,14 +1,18 @@
+ import type { Candle } from '../lib/types';
+ 
+-/** Binance's market-data-only WebSocket host. WebSockets aren't subject to CORS, so the browser connects directly. */
++/**
++ * Binance USDⓈ-M futures market streams. WebSockets aren't subject to CORS, so the browser connects directly.
++ * Kline streams live under `/market` (the old `wss://fstream.binance.com/ws/...` URLs no longer deliver them).
++ * Futures push the kline about every 250 ms; the hooks throttle what reaches React.
++ */
+ export const WS_BASE: string =
+-  (import.meta.env?.VITE_BINANCE_WS as string | undefined) ?? 'wss://data-stream.binance.vision/ws';
++  (import.meta.env?.VITE_BINANCE_WS as string | undefined) ?? 'wss://fstream.binance.com/market/ws';
+ 
+ export function klineStreamUrl(symbol: string, base: string = WS_BASE): string {
+   return `${base}/${symbol.toLowerCase()}@kline_1d`;
+ }
+ 
+-/** One connection for several symbols: wss://…/stream?streams=btcusdt@kline_1d/solusdt@kline_1d */
++/** One connection for several symbols: wss://…/market/stream?streams=btcusdt@kline_1d/xauusdt@kline_1d */
+ export function combinedKlineUrl(symbols: string[], base: string = WS_BASE): string {
+   const root = base.replace(/\/ws\/?$/, '');
+   return `${root}/stream?streams=${symbols.map((s) => `${s.toLowerCase()}@kline_1d`).join('/')}`;
+diff --git a/src/components/CoinPicker.tsx b/src/components/CoinPicker.tsx
+index c645544..bc711f9 100644
+--- a/src/components/CoinPicker.tsx
++++ b/src/components/CoinPicker.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useId, useMemo, useRef, useState } from 'react';
+ import { PRESET_COINS, QUOTE, type CoinId } from '../lib/types';
+ import { normalizeCoin } from '../lib/recentCoins';
++import { fetchFuturesSymbols, type FuturesSymbol } from '../api/binance';
+ 
+ interface Props {
+   value: CoinId;
+@@ -11,11 +12,15 @@ interface Props {
+   compact?: boolean;
+ }
+ 
+-type Option = { coin: CoinId; group: 'custom' | 'recent' | 'popular' };
++type Option = { coin: CoinId; group: 'custom' | 'recent' | 'popular' | 'futures' };
++
++/** How many "All futures" matches to list while typing (there are 700+ pairs). */
++const MAX_FUTURES_MATCHES = 40;
+ 
+ /**
+- * Searchable coin dropdown (ARIA combobox). Type to filter the list, or type any symbol and press Enter
+- * to load it; it is saved to "Recent" only after Binance confirms the pair exists.
++ * Searchable coin dropdown (ARIA combobox). Type to filter Recent, Popular and every Binance USDⓈ-M perpetual
++ * (loaded from exchangeInfo the first time the list opens). If that list can't load, any typed symbol can still be
++ * loaded with Enter; it is saved to "Recent" only after Binance confirms the pair exists.
+  */
+ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }: Props) {
+   const [open, setOpen] = useState(false);
+@@ -25,6 +30,15 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+   const triggerRef = useRef<HTMLButtonElement>(null);
+   const listRef = useRef<HTMLUListElement>(null);
+   const id = useId();
++  // Every tradable futures pair; null until loaded (or when loading failed, which falls back to "type and Enter").
++  const [futures, setFutures] = useState<FuturesSymbol[] | null>(null);
++  useEffect(() => {
++    if (!open || futures) return;
++    let alive = true;
++    fetchFuturesSymbols().then((list) => alive && setFutures(list), () => {});
++    return () => { alive = false; };
++  }, [open, futures]);
++  const kindOf = useMemo(() => new Map((futures ?? []).map((f) => [f.coin, f.kind])), [futures]);
+   // The list is position: fixed under the trigger (so the market bar's overflow: hidden can't clip it). It's measured
+   // when opening, before the first paint, and follows the trigger on scroll / resize (a phone keyboard opening
+   // scrolls and resizes the page, so closing on those would shut the list the moment you tap it).
+@@ -53,10 +67,20 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+     const match = (c: CoinId) => !needle || c.includes(needle);
+     const rec = recent.filter(match).map((coin): Option => ({ coin, group: 'recent' }));
+     const pop = PRESET_COINS.filter(match).map((coin): Option => ({ coin, group: 'popular' }));
+-    const known = typed && (recent.includes(typed) || PRESET_COINS.includes(typed));
+-    const custom: Option[] = typed && !known ? [{ coin: typed, group: 'custom' }] : [];
+-    return [...custom, ...rec, ...pop];
+-  }, [needle, typed, recent]);
++    const shown = new Set([...recent, ...PRESET_COINS]);
++    const all: Option[] = needle && futures
++      ? futures
++          .filter((f) => !shown.has(f.coin) && f.coin.includes(needle))
++          // Exact and prefix matches first: "XA" → XAU, XAG before PAXG.
++          .sort((a, b) => rank(a.coin, needle) - rank(b.coin, needle) || a.coin.localeCompare(b.coin))
++          .slice(0, MAX_FUTURES_MATCHES)
++          .map((f): Option => ({ coin: f.coin, group: 'futures' }))
++      : [];
++    // Without the futures list, offer whatever was typed; with it, only symbols that exist are offered.
++    const known = typed && (shown.has(typed) || (futures?.some((f) => f.coin === typed) ?? false));
++    const custom: Option[] = typed && !known && !futures ? [{ coin: typed, group: 'custom' }] : [];
++    return [...custom, ...rec, ...pop, ...all];
++  }, [needle, typed, recent, futures]);
+ 
+   // Start on the current coin when opening, on the first match while typing.
+   useEffect(() => {
+@@ -142,7 +166,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+             aria-controls={listId}
+             aria-autocomplete="list"
+             aria-activedescendant={options[active] ? optId(active) : undefined}
+-            placeholder="Search or type a symbol, e.g. WIF"
++            placeholder="Search futures, e.g. XAU or WIF"
+             value={query}
+             autoFocus
+             spellCheck={false}
+@@ -154,7 +178,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+             {options.map((o, i) => {
+               const header =
+                 o.group !== lastGroup
+-                  ? { custom: 'Load from Binance', recent: 'Recent', popular: 'Popular' }[o.group]
++                  ? { custom: 'Load from Binance', recent: 'Recent', popular: 'Popular', futures: 'All futures' }[o.group]
+                   : null;
+               lastGroup = o.group;
+               return (
+@@ -171,6 +195,7 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+                     onClick={() => choose(o.coin)}
+                   >
+                     <span className="mono">{o.coin}<span className="muted"> / {QUOTE}</span></span>
++                    {kindOf.get(o.coin) === 'tradfi' && <span className="picker-tag">TradFi</span>}
+                     {o.group === 'custom' && <span className="muted small">Press Enter</span>}
+                     {o.coin === value && o.group !== 'custom' && (
+                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+@@ -183,7 +208,11 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+             })}
+           </ul>
+           {options.length === 0 && (
+-            <div className="picker-hint">Symbols are 2–12 letters or digits, e.g. WIF or 1000SATS.</div>
++            <div className="picker-hint">
++              {futures && needle
++                ? `No Binance USDⓈ-M perpetual matches “${needle}”.`
++                : 'Symbols are 2–12 letters or digits, e.g. WIF or 1000SATS.'}
++            </div>
+           )}
+           <div className="picker-foot">
+             <span className="muted small">Coins you load are kept in Recent on this browser.</span>
+@@ -198,3 +227,10 @@ export function CoinPicker({ value, recent, onSelect, onClearRecent, compact }:
+     </div>
+   );
+ }
++
++/** 0 = exact, 1 = starts with, 2 = contains (also covers "SHIB" → 1000SHIB). */
++function rank(coin: string, needle: string): number {
++  if (coin === needle) return 0;
++  if (coin.startsWith(needle)) return 1;
++  return 2;
++}
+diff --git a/src/hooks/useClock.ts b/src/hooks/useClock.ts
+index 8a33c2d..9953209 100644
+--- a/src/hooks/useClock.ts
++++ b/src/hooks/useClock.ts
+@@ -5,7 +5,7 @@ const RESYNC_MS = 10 * 60_000;
+ 
+ /**
+  * A clock that ticks every second, plus the difference between Binance's server time and this device's clock
+- * (measured from GET /api/v3/time, halfway through the round trip). `offset` is null until the first sync works;
++ * (measured from GET /fapi/v1/time, halfway through the round trip). `offset` is null until the first sync works;
+  * then "Binance time" = Date.now() + offset.
+  */
+ export function useClock() {
+diff --git a/src/hooks/useLiveBetPrices.ts b/src/hooks/useLiveBetPrices.ts
+index 6b0b9b0..261f997 100644
+--- a/src/hooks/useLiveBetPrices.ts
++++ b/src/hooks/useLiveBetPrices.ts
+@@ -1,9 +1,11 @@
+ import { useEffect, useState } from 'react';
+ import { combinedKlineUrl, parseCombinedKline } from '../api/binanceWs';
+ import { QUOTE, type Candle, type CoinId } from '../lib/types';
++import { latestEvery } from '../lib/throttle';
+ 
+ const STALE_MS = 20_000;
+ const MAX_BACKOFF_MS = 30_000;
++const UI_EVERY_MS = 1000; // futures push every ~250 ms per coin; batch them into one React update a second
+ 
+ /**
+  * Live daily candles for every coin you have an open prediction on (other than the coin on screen, which has its
+@@ -26,6 +28,13 @@ export function useLiveBetPrices(coins: CoinId[]): { candles: Record<string, Can
+     let attempt = 0;
+     let lastMsg = 0;
+     let retry: ReturnType<typeof setTimeout> | undefined;
++    // Collect the newest candle per coin and hand them to React together, at most once a second.
++    let batch: { candles: Record<string, Candle>; updated: Record<string, number> } = { candles: {}, updated: {} };
++    const toUi = latestEvery<null>(UI_EVERY_MS, () => {
++      const b = batch;
++      batch = { candles: {}, updated: {} };
++      if (!disposed) setState((s) => ({ candles: { ...s.candles, ...b.candles }, updated: { ...s.updated, ...b.updated } }));
++    });
+ 
+     const connect = () => {
+       if (disposed) return;
+@@ -44,7 +53,9 @@ export function useLiveBetPrices(coins: CoinId[]): { candles: Record<string, Can
+         const coin = m && coinOf(m.symbol);
+         if (!m || !coin) return;
+         lastMsg = Date.now();
+-        setState((s) => ({ candles: { ...s.candles, [coin]: m.candle }, updated: { ...s.updated, [coin]: lastMsg } }));
++        batch.candles[coin] = m.candle;
++        batch.updated[coin] = lastMsg;
++        toUi.push(null);
+       };
+       sock.onclose = () => {
+         if (disposed || ws !== sock) return;
+@@ -71,6 +82,7 @@ export function useLiveBetPrices(coins: CoinId[]): { candles: Record<string, Can
+     connect();
+     return () => {
+       disposed = true;
++      toUi.cancel();
+       clearTimeout(retry);
+       clearInterval(watchdog);
+       window.removeEventListener('online', onOnline);
+diff --git a/src/hooks/useLiveKline.ts b/src/hooks/useLiveKline.ts
+index 224fb5c..31ba117 100644
+--- a/src/hooks/useLiveKline.ts
++++ b/src/hooks/useLiveKline.ts
+@@ -1,6 +1,7 @@
+ import { useEffect, useRef, useState } from 'react';
+ import { klineStreamUrl, parseWsKline } from '../api/binanceWs';
+ import type { Candle } from '../lib/types';
++import { latestEvery } from '../lib/throttle';
+ 
+ export type LiveStatus = 'off' | 'connecting' | 'live' | 'reconnecting' | 'offline';
+ 
+@@ -15,7 +16,8 @@ export interface LiveState {
+   attempt: number;
+ }
+ 
+-const STALE_MS = 20_000; // Binance pushes the 1d kline every ~2 s; 20 s of silence means a dead connection.
++const STALE_MS = 20_000; // Binance futures push the 1d kline every ~250 ms; 20 s of silence means a dead connection.
++const UI_EVERY_MS = 1000; // at most one candle update per second reaches React
+ const MAX_BACKOFF_MS = 30_000;
+ 
+ /**
+@@ -41,6 +43,9 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
+     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+ 
+     setState({ status: 'connecting', candle: null, symbol: null, lastUpdate: null, attempt: 0 });
++    const toUi = latestEvery<{ candle: Candle; at: number }>(UI_EVERY_MS, ({ candle, at }) => {
++      if (!disposed) setState((s) => ({ ...s, status: 'live', candle, symbol, lastUpdate: at }));
++    });
+ 
+     const connect = () => {
+       if (disposed) return;
+@@ -62,10 +67,11 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
+         const candle = parseWsKline(String(ev.data), symbol);
+         if (!candle) return;
+         lastMsg = Date.now();
+-        setState((s) => ({ ...s, status: 'live', candle, symbol, lastUpdate: lastMsg }));
++        toUi.push({ candle, at: lastMsg });
+       };
+       sock.onclose = () => {
+         if (disposed || ws !== sock) return;
++        toUi.cancel();
+         scheduleReconnect();
+       };
+       sock.onerror = () => sock.close();
+@@ -97,6 +103,7 @@ export function useLiveKline(symbol: string, enabled: boolean, onReconnected: ()
+ 
+     return () => {
+       disposed = true;
++      toUi.cancel();
+       clearTimeout(retryTimer);
+       clearInterval(watchdog);
+       window.removeEventListener('online', onOnline);
+diff --git a/src/lib/throttle.test.ts b/src/lib/throttle.test.ts
+new file mode 100644
+index 0000000..fc613ec
+--- /dev/null
++++ b/src/lib/throttle.test.ts
+@@ -0,0 +1,55 @@
++import { describe, expect, it } from 'vitest';
++import { latestEvery } from './throttle';
++
++function fakeClock() {
++  let t = 0;
++  let task: { at: number; fn: () => void } | null = null;
++  return {
++    clock: {
++      now: () => t,
++      set: (fn: () => void, ms: number) => ((task = { at: t + ms, fn }), 1),
++      clear: () => { task = null; },
++    },
++    advance(ms: number) {
++      t += ms;
++      if (task && task.at <= t) { const f = task.fn; task = null; f(); }
++    },
++  };
++}
++
++describe('latestEvery', () => {
++  it('sends the first value at once, then at most one per window, ending with the latest', () => {
++    const c = fakeClock();
++    const out: number[] = [];
++    const th = latestEvery<number>(1000, (v) => out.push(v), c.clock);
++    th.push(1);
++    expect(out).toEqual([1]);
++    // Futures-like: a tick every 250 ms
++    for (let i = 2; i <= 9; i++) { c.advance(250); th.push(i); }
++    c.advance(1000);
++    // t=1000 → 4, t=2000 → 8, then the trailing 9
++    expect(out).toEqual([1, 4, 8, 9]);
++  });
++
++  it('cancel drops the pending value', () => {
++    const c = fakeClock();
++    const out: number[] = [];
++    const th = latestEvery<number>(1000, (v) => out.push(v), c.clock);
++    th.push(1);
++    c.advance(100);
++    th.push(2);
++    th.cancel();
++    c.advance(5000);
++    expect(out).toEqual([1]);
++  });
++
++  it('a value after a quiet period goes straight through', () => {
++    const c = fakeClock();
++    const out: number[] = [];
++    const th = latestEvery<number>(1000, (v) => out.push(v), c.clock);
++    th.push(1);
++    c.advance(3000);
++    th.push(2);
++    expect(out).toEqual([1, 2]);
++  });
++});
+diff --git a/src/lib/throttle.ts b/src/lib/throttle.ts
+new file mode 100644
+index 0000000..f2f725e
+--- /dev/null
++++ b/src/lib/throttle.ts
+@@ -0,0 +1,46 @@
++/**
++ * Pass on at most one value per `ms`, always ending with the latest one.
++ * Binance futures push the daily kline about every 250 ms; React only needs ~1 update a second.
++ * The first value goes through at once; values inside the window replace each other and the last one is sent
++ * when the window ends. `cancel()` drops a pending value (call it when the stream closes or the hook unmounts).
++ */
++export function latestEvery<T>(
++  ms: number,
++  emit: (value: T) => void,
++  clock: { now: () => number; set: (fn: () => void, ms: number) => unknown; clear: (id: unknown) => void } = {
++    now: () => Date.now(),
++    set: (fn, wait) => setTimeout(fn, wait),
++    clear: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
++  },
++) {
++  let last = -Infinity;
++  let pending: { value: T } | null = null;
++  let timer: unknown = null;
++
++  const flush = () => {
++    timer = null;
++    if (!pending) return;
++    const { value } = pending;
++    pending = null;
++    last = clock.now();
++    emit(value);
++  };
++
++  return {
++    push(value: T) {
++      const wait = last + ms - clock.now();
++      if (wait <= 0 && timer === null) {
++        last = clock.now();
++        emit(value);
++        return;
++      }
++      pending = { value };
++      if (timer === null) timer = clock.set(flush, Math.max(0, wait));
++    },
++    cancel() {
++      if (timer !== null) clock.clear(timer);
++      timer = null;
++      pending = null;
++    },
++  };
++}
+diff --git a/src/lib/types.ts b/src/lib/types.ts
+index 559f820..4f01bbb 100644
+--- a/src/lib/types.ts
++++ b/src/lib/types.ts
+@@ -18,13 +18,13 @@ export interface Candle {
+   live: boolean;
+ }
+ 
+-/** Base asset symbol, e.g. "ETH". Any Binance spot asset traded against USDT. */
++/** Base asset symbol, e.g. "ETH", "1000SHIB", "XAU". Any Binance USDⓈ-M perpetual against USDT. */
+ export type CoinId = string;
+ 
+ /** Always offered in the coin picker. Custom coins the user finds are added to "Recent". */
+ export const PRESET_COINS: CoinId[] = [
+   'BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA', 'TRX', 'AVAX', 'LINK',
+-  'DOT', 'TON', 'LTC', 'BCH', 'NEAR', 'UNI', 'APT', 'SUI', 'SHIB', 'PEPE',
++  'DOT', 'LTC', 'BCH', 'NEAR', 'UNI', 'APT', 'SUI', '1000SHIB', '1000PEPE', 'XAU', 'XAG',
+ ];
+ export const QUOTE = 'USDT';
+ 
+diff --git a/src/styles.css b/src/styles.css
+index d183091..e54a2e7 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -73,6 +73,10 @@ button, select, input { font: inherit; }
+ }
+ .picker-option[data-active='true'] { background: var(--border-strong); }
+ .picker-option[aria-selected='true'] { color: #79c0ff; }
++.picker-tag {
++  margin-left: auto; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border-strong);
++  font-size: 11px; font-weight: 600; color: var(--muted);
++}
+ .picker-hint { padding: 8px 10px; font-size: 13px; color: var(--muted); }
+ .picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px 2px; border-top: 1px solid var(--grid); }
+ .picker-foot .small { font-size: 12px; }
+diff --git a/vite.config.ts b/vite.config.ts
+index fa81a10..69973b8 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -2,14 +2,14 @@
+ import { defineConfig } from 'vite';
+ import react from '@vitejs/plugin-react';
+ 
+-// In dev, requests to /binance are proxied to Binance's public market-data host,
++// In dev, requests to /binance are proxied to Binance's USDⓈ-M futures API (fapi),
+ // so the browser never hits CORS or mixed-origin issues while developing.
+ export default defineConfig({
+   plugins: [react()],
+   server: {
+     proxy: {
+       '/binance': {
+-        target: 'https://data-api.binance.vision',
++        target: 'https://fapi.binance.com',
+         changeOrigin: true,
+         rewrite: (path) => path.replace(/^\/binance/, ''),
+       },

@@ -1,0 +1,806 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index e932652..4771b33 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3,6 +3,7 @@ import { ModeSwitch, type ControlsValue } from './components/Controls';
+ import { CoinPicker } from './components/CoinPicker';
+ import { Summary } from './components/Summary';
+ import { MyPositions } from './components/MyPositions';
++import { CalendarPage } from './components/CalendarPage';
+ import { HeaderClock } from './components/HeaderClock';
+ import { PriceChart } from './components/PriceChart';
+ import { PredictBar } from './components/PredictBar';
+@@ -14,6 +15,7 @@ import { ChartSkeleton } from './components/Skeletons';
+ import { useLiveKline } from './hooks/useLiveKline';
+ import { useRecentDays } from './hooks/useRecentDays';
+ import { useCoinRoute } from './hooks/useCoinRoute';
++import { calendarHash, coinHash } from './lib/coinRoute';
+ import { useOlderDays } from './hooks/useOlderDays';
+ import { mergeLiveCandles } from './lib/live';
+ import { forecastTomorrow, type Forecast } from './lib/forecast';
+@@ -28,13 +30,14 @@ const MAX_DAYS = 1000;
+ const PREFETCH_DAYS = 30;
+ 
+ export default function App() {
+-  // The coin is in the address (#/BTC): bookmarkable, shareable, Back / Forward switch coins.
+-  const [coin, goCoin] = useCoinRoute('ETH');
++  // The page and the coin are in the address (#/BTC, #/calendar): bookmarkable, shareable, Back / Forward switch them.
++  const route = useCoinRoute('ETH');
++  const { coin, goCoin, page } = route;
+   const [mode, setMode] = useState<GraphMode>('candle');
+   const ctl: ControlsValue = { coin, mode };
+   useEffect(() => {
+-    document.title = `${coin}/${QUOTE} · Crypto Daily`;
+-  }, [coin]);
++    document.title = page === 'calendar' ? 'P/L Calendar · Crypto Daily' : `${coin}/${QUOTE} · Crypto Daily`;
++  }, [coin, page]);
+   // The active day, by its open time (not its index), so it stays put when a new day starts or the coin changes.
+   // The day the pointer is on in the chart (its open time); the market bar shows it, or today when null.
+   const [hoverTime, setHoverTime] = useState<number | null>(null);
+@@ -159,6 +162,10 @@ export default function App() {
+               <div className="muted small">Binance · daily candles (1D)</div>
+             </div>
+           </div>
++          <nav className="segmented main-nav" aria-label="Pages">
++            <a className="seg-btn" href={coinHash(coin)} aria-current={page === 'trade' ? 'page' : undefined}>Trade</a>
++            <a className="seg-btn" href={calendarHash()} aria-current={page === 'calendar' ? 'page' : undefined}>Calendar</a>
++          </nav>
+           <div className="header-actions">
+             <HeaderClock />
+             <WalletButton bets={wallet.bets} start={wallet.start} liveByCoin={liveByCoin} onOpen={() => setWalletOpen(true)} />
+@@ -166,6 +173,19 @@ export default function App() {
+         </header>
+ 
+ 
++        {page === 'calendar' ? (
++          <CalendarPage
++            bets={wallet.bets}
++            month={route.month}
++            onMonth={route.setMonth}
++            coin={ctl.coin}
++            liveByCoin={liveByCoin}
++            onSelectCoin={selectCoin}
++            onCloseBet={wallet.closeNow}
++            onCancelOrder={wallet.cancelNow}
++            onEdit={wallet.editNow}
++          />
++        ) : (<>
+         {/* Body: controls, summary and chart on the left; the order ticket on the right, the same height (stacked below 1100px). My Positions is a full-width row below. */}
+         <div className="dash-body">
+           <div className="dash-main">
+@@ -242,6 +262,7 @@ export default function App() {
+           onEditBet={wallet.editNow}
+           onSelectCoin={selectCoin}
+         />
++        </>)}
+ 
+         {walletOpen && (
+           <WalletDrawer
+diff --git a/src/components/CalendarPage.tsx b/src/components/CalendarPage.tsx
+new file mode 100644
+index 0000000..9496cbf
+--- /dev/null
++++ b/src/components/CalendarPage.tsx
+@@ -0,0 +1,219 @@
++import { useMemo, useState } from 'react';
++import type { Candle, CoinId } from '../lib/types';
++import type { Bet, LivePrice } from '../lib/bets';
++import {
++  compareMonth, dailyTotals, emptyDay, monthCells, monthOf, shiftMonth, sumDays,
++  type Bucket, type DayTotals, type YearMonth,
++} from '../lib/calendar';
++import { DAY_MS, MONTH_NAMES } from '../lib/dates';
++import { dateFormat, fmtLocalTime, fmtMoneyDiff, localZoneLabel, numFormat } from '../lib/format';
++import { alpha, GREEN, RED } from '../lib/colors';
++import { Positions, loadView, tone } from './Positions';
++
++const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
++const DAY_TITLE = dateFormat({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
++const MINUS = '−';
++
++/** +$3.93 → "+$3.9", +$1,250 → "+$1.3K": short enough for a phone-width day cell. */
++function moneyShort(v: number): string {
++  const abs = Math.abs(v);
++  const s = abs < 10 ? numFormat({ maximumFractionDigits: 2 }).format(abs) : numFormat({ notation: 'compact', maximumFractionDigits: 1 }).format(abs);
++  return (v >= 0 ? '+' : MINUS) + '$' + s;
++}
++const money = (v: number) => fmtMoneyDiff(v, 100);
++
++/** Day cell tint: the net result's sign picks green / red, its size (vs the month's biggest day) the strength. */
++function tint(net: number, maxAbs: number): string | undefined {
++  if (!net || !maxAbs) return undefined;
++  return alpha(net > 0 ? GREEN : RED, 0.07 + 0.2 * Math.min(1, Math.abs(net) / maxAbs));
++}
++
++/**
++ * P/L calendar: one cell per UTC day of the month with the day's TP and SL totals (how many, and their net result)
++ * and the day's net over every closed position. Click a day for its positions. Months page with ‹ ›; the address
++ * keeps the month (#/calendar/2026-10).
++ */
++export function CalendarPage({ bets, month, onMonth, coin, liveByCoin, onSelectCoin, onCloseBet, onCancelOrder, onEdit }: {
++  bets: Bet[];
++  /** From the address; null = this month. */
++  month: YearMonth | null;
++  onMonth: (m: YearMonth | null) => void;
++  coin: CoinId;
++  liveByCoin: Record<string, LivePrice>;
++  onSelectCoin: (coin: CoinId) => void;
++  onCloseBet: (id: string, livePrice: number | null) => Promise<string | null>;
++  onCancelOrder: (id: string) => Promise<string | null>;
++  onEdit: (id: string, target: number | undefined, sl: number | undefined, live: Candle) => Promise<string | null>;
++}) {
++  const now = Date.now();
++  const today = Math.floor(now / DAY_MS) * DAY_MS;
++  const thisMonth = monthOf(now);
++  const ym = month && compareMonth(month, thisMonth) <= 0 ? month : thisMonth;
++  const isThisMonth = compareMonth(ym, thisMonth) === 0;
++
++  const [coinF, setCoinF] = useState<string>('all');
++  const closed = useMemo(() => bets.filter((b) => b.status === 'settled'), [bets]);
++  const coins = useMemo(() => [...new Set(closed.map((b) => b.coin))].sort(), [closed]);
++  const picked = useMemo(() => (coinF === 'all' ? closed : closed.filter((b) => b.coin === coinF)), [closed, coinF]);
++  const days = useMemo(() => dailyTotals(picked), [picked]);
++
++  // The oldest month with a closed position (‹ stops there; you can't page before your first trade).
++  const firstMonth = useMemo(() => (closed.length ? monthOf(Math.min(...closed.map((b) => b.dayOpen))) : thisMonth), [closed]);
++  const canPrev = compareMonth(ym, firstMonth) > 0;
++
++  const cells = monthCells(ym);
++  const inMonth = cells.filter((c): c is number => c != null).map((t) => days.get(t)).filter((d): d is DayTotals => !!d);
++  const total = sumDays(inMonth);
++  const maxAbs = Math.max(0, ...inMonth.map((d) => Math.abs(d.net)));
++
++  // Selected day: what you clicked, else today (this month) or the month's last day with trades.
++  const [clicked, setPicked] = useState<number | null>(null);
++  const inThisGrid = clicked != null && cells.includes(clicked);
++  const selected = inThisGrid ? clicked : isThisMonth && days.has(today) ? today : inMonth.length ? inMonth[inMonth.length - 1].dayOpen : null;
++  const sel = selected != null ? days.get(selected) ?? emptyDay(selected) : null;
++  const selBets = useMemo(
++    () => (selected == null ? [] : picked.filter((b) => b.dayOpen === selected).sort((a, b) => (b.settledAt ?? 0) - (a.settledAt ?? 0))),
++    [picked, selected],
++  );
++
++  const go = (delta: number) => {
++    const next = shiftMonth(ym, delta);
++    onMonth(compareMonth(next, thisMonth) >= 0 ? null : next);
++    setPicked(null);
++  };
++
++  return (
++    <div className="cal-page">
++      <section className="card cal-card" aria-label="P/L calendar">
++        <div className="cal-head">
++          <div className="cal-month">
++            <button type="button" className="icon-btn" onClick={() => go(-1)} disabled={!canPrev} aria-label="Previous month">‹</button>
++            <h2 className="cal-title" aria-live="polite">{MONTH_NAMES[ym.month - 1]} {ym.year}</h2>
++            <button type="button" className="icon-btn" onClick={() => go(1)} disabled={isThisMonth} aria-label="Next month">›</button>
++            {!isThisMonth && <button type="button" className="link-btn" onClick={() => { onMonth(null); setPicked(null); }}>This month</button>}
++          </div>
++          <div className="cal-tools">
++            <label className="history-filter">
++              <span className="muted small">Coin</span>
++              <select className="select" value={coinF} onChange={(e) => setCoinF(e.target.value)}>
++                <option value="all">All coins</option>
++                {coins.map((c) => <option key={c} value={c}>{c}</option>)}
++              </select>
++            </label>
++          </div>
++        </div>
++
++        <dl className="history-stats cal-stats">
++          <Stat label="Net" value={total.count ? money(total.net) : '—'} color={tone(total.net)} sub={total.count ? `${total.count} closed · ${Math.round((total.wins / total.count) * 100)}% win` : 'no closed positions'} />
++          <Stat label="TP hit" value={total.tp.count ? money(total.tp.pnl) : '—'} color={tone(total.tp.pnl)} sub={count(total.tp.count)} />
++          <Stat label="SL hit" value={total.sl.count ? money(total.sl.pnl) : '—'} color={tone(total.sl.pnl)} sub={count(total.sl.count)} />
++          <Stat label="Day close · by you" value={total.close.count + total.manual.count ? money(total.close.pnl + total.manual.pnl) : '—'} color={tone(total.close.pnl + total.manual.pnl)}
++            sub={`${total.close.count} at close · ${total.manual.count} by you`} />
++          {total.liq.count > 0 && <Stat label="Liquidated" value={money(total.liq.pnl)} color={tone(total.liq.pnl)} sub={count(total.liq.count)} />}
++          <Stat label="Days" value={total.days ? `${total.greenDays} up · ${total.redDays} down` : '—'}
++            sub={total.best && total.worst ? `best ${moneyShort(total.best.net)} · worst ${moneyShort(total.worst.net)}` : 'trading days'} />
++        </dl>
++
++        <div className="cal-grid" role="grid" aria-label={`${MONTH_NAMES[ym.month - 1]} ${ym.year}, net result per day (UTC)`}>
++          <div className="cal-row" role="row">
++            {WEEKDAYS.map((w) => <div key={w} className="cal-wd" role="columnheader">{w}</div>)}
++          </div>
++          {Array.from({ length: cells.length / 7 }, (_, r) => (
++            <div key={r} className="cal-row" role="row">
++              {cells.slice(r * 7, r * 7 + 7).map((t, i) => {
++                if (t == null) return <div key={`b${i}`} className="cal-cell cal-blank" role="gridcell" aria-hidden="true" />;
++                const d = days.get(t);
++                const future = t > today;
++                const dayNum = new Date(t).getUTCDate();
++                return (
++                  <button key={t} type="button" role="gridcell" className="cal-cell" disabled={future}
++                    data-today={t === today || undefined} aria-selected={t === selected}
++                    style={{ background: d ? tint(d.net, maxAbs) : undefined }}
++                    onClick={() => setPicked(t)} title={d ? dayTip(t, d) : undefined}
++                    aria-label={d ? dayTip(t, d) : `${DAY_TITLE.format(t)}: no closed positions`}>
++                    <span className="cal-day">{dayNum}</span>
++                    {d && (
++                      <>
++                        <span className="cal-net mono" style={{ color: tone(d.net) }}>
++                          <span className="cal-full">{money(d.net)}</span><span className="cal-short">{moneyShort(d.net)}</span>
++                        </span>
++                        <span className="cal-lines">
++                          {d.tp.count > 0 && <Line tag="TP" b={d.tp} />}
++                          {d.sl.count > 0 && <Line tag="SL" b={d.sl} />}
++                          {d.count - d.tp.count - d.sl.count > 0 && <span className="cal-other dim">+{d.count - d.tp.count - d.sl.count} other</span>}
++                        </span>
++                      </>
++                    )}
++                  </button>
++                );
++              })}
++            </div>
++          ))}
++        </div>
++        <p className="muted small cal-note">
++          Days are UTC (00:00 UTC = {fmtLocalTime(today)} {localZoneLabel(today)}), like the chart and the day close. Amounts are net results after fees and funding.
++          “Other” = settled at the day close, closed by you, or liquidated.
++        </p>
++      </section>
++
++      <section className="card cal-detail" aria-label="Day details">
++        {sel == null ? (
++          <p className="muted small bets-empty">No closed positions in {MONTH_NAMES[ym.month - 1]}. Days fill in as positions hit their TP or SL, settle at the day close, or you close them.</p>
++        ) : (
++          <>
++            <div className="cal-detail-head">
++              <h3 className="cal-detail-title">{DAY_TITLE.format(sel.dayOpen)}</h3>
++              {sel.count > 0 && (
++                <div className="cal-chips small">
++                  <Chip label="TP" b={sel.tp} />
++                  <Chip label="SL" b={sel.sl} />
++                  {sel.close.count + sel.manual.count + sel.liq.count > 0 && (
++                    <span className="cal-chip">Other {sel.close.count + sel.manual.count + sel.liq.count} <span className="mono" style={{ color: tone(sel.close.pnl + sel.manual.pnl + sel.liq.pnl) }}>{money(sel.close.pnl + sel.manual.pnl + sel.liq.pnl)}</span></span>
++                  )}
++                  <span className="cal-chip strong">Net <span className="mono" style={{ color: tone(sel.net) }}>{money(sel.net)}</span></span>
++                </div>
++              )}
++            </div>
++            {selBets.length === 0 ? (
++              <p className="muted small bets-empty">No closed positions on this day{coinF !== 'all' ? ` for ${coinF}` : ''}.</p>
++            ) : (
++              <Positions bets={selBets} coin={coin} view={loadView()} liveByCoin={liveByCoin} onCloseBet={onCloseBet} onCancelOrder={onCancelOrder} onEdit={onEdit} onSelectCoin={onSelectCoin} />
++            )}
++          </>
++        )}
++      </section>
++    </div>
++  );
++}
++
++const count = (n: number) => `${n} position${n === 1 ? '' : 's'}`;
++
++function Stat({ label, value, sub, color }: { label: string; value: string; sub?: string; color?: string }) {
++  return (
++    <div>
++      <dt>{label}</dt>
++      <dd className="mono" style={{ color }}>{value}</dd>
++      {sub && <dd className="dim small cal-stat-sub">{sub}</dd>}
++    </div>
++  );
++}
++
++function Chip({ label, b }: { label: string; b: Bucket }) {
++  return <span className="cal-chip">{label} {b.count} <span className="mono" style={{ color: tone(b.pnl) }}>{b.count ? money(b.pnl) : '—'}</span></span>;
++}
++
++function Line({ tag, b }: { tag: 'TP' | 'SL'; b: Bucket }) {
++  return (
++    <span className="cal-line">
++      <span className="cal-tag">{tag}</span>
++      <span className="cal-n">{b.count}</span>
++      <span className="cal-amt mono" style={{ color: tone(b.pnl) }}>{moneyShort(b.pnl)}</span>
++    </span>
++  );
++}
++
++function dayTip(t: number, d: DayTotals): string {
++  const other = d.count - d.tp.count - d.sl.count;
++  return `${DAY_TITLE.format(t)}: net ${money(d.net)} from ${count(d.count)}. TP ${d.tp.count} (${money(d.tp.pnl)}), SL ${d.sl.count} (${money(d.sl.pnl)})`
++    + (other ? `, other ${other} (${money(d.close.pnl + d.manual.pnl + d.liq.pnl)})` : '') + '.';
++}
+diff --git a/src/hooks/useCoinRoute.ts b/src/hooks/useCoinRoute.ts
+index d385913..b877917 100644
+--- a/src/hooks/useCoinRoute.ts
++++ b/src/hooks/useCoinRoute.ts
+@@ -1,36 +1,61 @@
+ import { useCallback, useEffect, useRef, useState } from 'react';
+ import type { CoinId } from '../lib/types';
+-import { coinFromHash, coinHash } from '../lib/coinRoute';
++import type { YearMonth } from '../lib/calendar';
++import { calendarFromHash, calendarHash, coinFromHash, coinHash } from '../lib/coinRoute';
++
++export type Page = 'trade' | 'calendar';
++
++export interface Route {
++  page: Page;
++  /** The coin on the trade page; kept while the calendar is open, so "Trade" returns to it. */
++  coin: CoinId;
++  /** The calendar's month from the address (#/calendar/2026-10), or null for "this month". */
++  month: YearMonth | null;
++}
++
++/** What an address means, given the coin on screen so far. */
++function read(hash: string, coin: CoinId): Route {
++  const cal = calendarFromHash(hash);
++  if (cal) return { page: 'calendar', coin, month: cal.month };
++  return { page: 'trade', coin: coinFromHash(hash) ?? coin, month: null };
++}
++
++const canonical = (r: Route) => (r.page === 'calendar' ? calendarHash(r.month) : coinHash(r.coin));
+ 
+ /**
+- * The coin on screen, kept in sync with the address (#/BTC). Picking a coin adds a history entry, so Back returns to
+- * the previous coin; editing the address (or Back / Forward) switches the coin. An address without a valid coin
+- * (#/, #/history, junk) shows `fallback` on load (or keeps the current coin later) and is rewritten without adding an entry.
++ * The page and the coin, kept in sync with the address: #/BTC (trade page for that coin) or #/calendar[/YYYY-MM]
++ * (the P/L calendar). Picking a coin (or following a page link) adds a history entry, so Back returns to it; editing the address (or
++ * Back / Forward) switches. An address that is neither (#/, #/history, junk) shows `fallback` on load (or keeps the
++ * current coin later) and is rewritten without adding an entry. Changing the calendar's month replaces the entry
++ * (paging through months shouldn't fill Back).
+  */
+-export function useCoinRoute(fallback: CoinId): [CoinId, (coin: CoinId) => void] {
+-  const [coin, setCoin] = useState<CoinId>(() => coinFromHash(window.location.hash) ?? fallback);
+-  const current = useRef(coin);
+-  current.current = coin;
++export function useCoinRoute(fallback: CoinId) {
++  const [route, setRoute] = useState<Route>(() => read(window.location.hash, fallback));
++  const current = useRef(route);
++  current.current = route;
+ 
+   useEffect(() => {
+-    // Canonical address on load: #/btc → #/BTC, #/history → #/ETH (replaceState: no extra Back step, no hashchange).
+-    if (window.location.hash !== coinHash(coin)) window.history.replaceState(null, '', coinHash(coin));
+-    // Typed or Back / Forward: switch to that coin and tidy its spelling (#/eth → #/ETH); an address without a
+-    // coin (#/, #/history) goes back to the coin on screen.
++    // Canonical address on load: #/btc → #/BTC, #/history → #/ETH, #/CALENDAR → #/calendar (replaceState: no extra Back step).
++    if (window.location.hash !== canonical(route)) window.history.replaceState(null, '', canonical(route));
+     const onHash = () => {
+-      const c = coinFromHash(window.location.hash) ?? current.current;
+-      setCoin(c);
+-      if (window.location.hash !== coinHash(c)) window.history.replaceState(null, '', coinHash(c));
++      const r = read(window.location.hash, current.current.coin);
++      setRoute(r);
++      if (window.location.hash !== canonical(r)) window.history.replaceState(null, '', canonical(r));
+     };
+     window.addEventListener('hashchange', onHash);
+     return () => window.removeEventListener('hashchange', onHash);
+-    // Only on mount: later changes go through `go` or the hashchange listener.
++    // Only on mount: later changes go through the setters below or the hashchange listener.
++  }, []);
++
++  const goCoin = useCallback((coin: CoinId) => {
++    setRoute({ page: 'trade', coin, month: null });
++    if (window.location.hash !== coinHash(coin)) window.location.hash = coinHash(coin);
+   }, []);
+ 
+-  const go = useCallback((next: CoinId) => {
+-    setCoin(next);
+-    if (window.location.hash !== coinHash(next)) window.location.hash = coinHash(next);
++  const setMonth = useCallback((month: YearMonth | null) => {
++    setRoute((r) => ({ ...r, page: 'calendar', month }));
++    window.history.replaceState(null, '', calendarHash(month));
+   }, []);
+ 
+-  return [coin, go];
++  return { ...route, goCoin, setMonth };
+ }
+diff --git a/src/lib/calendar.test.ts b/src/lib/calendar.test.ts
+new file mode 100644
+index 0000000..8588371
+--- /dev/null
++++ b/src/lib/calendar.test.ts
+@@ -0,0 +1,110 @@
++import { describe, expect, it } from 'vitest';
++import type { Bet, BetEnd } from './bets';
++import { compareMonth, dailyTotals, formatYearMonth, monthCells, monthOf, parseYearMonth, shiftMonth, sumDays } from './calendar';
++
++const DAY = 86_400_000;
++const oct4 = Date.UTC(2026, 9, 4);
++const oct5 = Date.UTC(2026, 9, 5);
++
++let n = 0;
++/** A minimal closed position (synthetic, not market data). */
++function bet(dayOpen: number, reason: BetEnd | undefined, pnl: number | undefined, status: Bet['status'] = 'settled'): Bet {
++  n += 1;
++  return {
++    id: `b${n}`, coin: 'ETH', side: 'high', amount: 2000, entry: 2000, qty: 1, placedAt: dayOpen + 3_600_000,
++    dayOpen, dayClose: dayOpen + DAY - 1, dayHighAtEntry: 2000, dayLowAtEntry: 2000, maxSince: 2000, minSince: 2000,
++    checkedUntil: dayOpen, status, ...(reason ? { reason } : {}), ...(pnl !== undefined ? { pnl } : {}),
++    ...(status === 'settled' ? { settledAt: dayOpen + 7_200_000 } : {}),
++  };
++}
++
++describe('dailyTotals', () => {
++  it('groups closed positions by UTC day and splits TP / SL / the rest', () => {
++    const days = dailyTotals([
++      bet(oct4, 'target', 30.1), bet(oct4, 'target', 19.95), bet(oct4, 'stop', -12.4),
++      bet(oct4, 'close', 3.2), bet(oct4, 'manual', -1.05), bet(oct4, 'liquidated', -100),
++      bet(oct5, 'stop', -8),
++    ]);
++    expect([...days.keys()]).toEqual([oct4, oct5]);
++    const d = days.get(oct4)!;
++    expect(d.tp).toEqual({ count: 2, pnl: 50.05 });
++    expect(d.sl).toEqual({ count: 1, pnl: -12.4 });
++    expect(d.close).toEqual({ count: 1, pnl: 3.2 });
++    expect(d.manual).toEqual({ count: 1, pnl: -1.05 });
++    expect(d.liq).toEqual({ count: 1, pnl: -100 });
++    expect(d.count).toBe(6);
++    expect(d.wins).toBe(3);
++    expect(d.net).toBe(-60.2);
++    expect(days.get(oct5)).toMatchObject({ sl: { count: 1, pnl: -8 }, net: -8, count: 1, wins: 0 });
++  });
++
++  it('leaves out open, waiting, cancelled and expired orders', () => {
++    const days = dailyTotals([bet(oct4, undefined, undefined, 'open'), bet(oct4, undefined, undefined, 'pending'), bet(oct4, undefined, undefined, 'cancelled')]);
++    expect(days.size).toBe(0);
++  });
++
++  it('treats a missing reason as the day close and a missing pnl as 0', () => {
++    const d = dailyTotals([bet(oct4, undefined, undefined)]).get(oct4)!;
++    expect(d.close).toEqual({ count: 1, pnl: 0 });
++    expect(d.wins).toBe(0);
++  });
++
++  it('adds cents without float drift', () => {
++    const d = dailyTotals(Array.from({ length: 10 }, () => bet(oct4, 'target', 0.1))).get(oct4)!;
++    expect(d.tp.pnl).toBe(1);
++    expect(d.net).toBe(1);
++  });
++});
++
++describe('sumDays', () => {
++  it('adds the month and counts green / red days, best and worst', () => {
++    const oct6 = oct5 + DAY;
++    const days = [...dailyTotals([bet(oct4, 'target', 40), bet(oct4, 'stop', -10), bet(oct5, 'stop', -25), bet(oct6, 'close', 0)]).values()];
++    const t = sumDays(days);
++    expect(t.tp).toEqual({ count: 1, pnl: 40 });
++    expect(t.sl).toEqual({ count: 2, pnl: -35 });
++    expect(t.net).toBe(5);
++    expect(t.count).toBe(4);
++    expect(t.days).toBe(3);
++    expect(t.greenDays).toBe(1);
++    expect(t.redDays).toBe(1);
++    expect(t.best?.dayOpen).toBe(oct4);
++    expect(t.worst?.dayOpen).toBe(oct5);
++  });
++
++  it('is empty for no days', () => {
++    expect(sumDays([])).toMatchObject({ net: 0, count: 0, days: 0, best: null, worst: null });
++  });
++});
++
++describe('months', () => {
++  it('lays out October 2026 from Monday, in whole weeks', () => {
++    const cells = monthCells({ year: 2026, month: 10 });
++    // Oct 1, 2026 is a Thursday: Mon-Wed blank.
++    expect(cells.slice(0, 4)).toEqual([null, null, null, Date.UTC(2026, 9, 1)]);
++    expect(cells.length % 7).toBe(0);
++    expect(cells.filter((c) => c != null)).toHaveLength(31);
++    expect(cells.includes(oct5)).toBe(true);
++  });
++
++  it('handles a month that starts on Monday and February in a leap year', () => {
++    const jun = monthCells({ year: 2026, month: 6 }); // Jun 1, 2026 is a Monday
++    expect(jun[0]).toBe(Date.UTC(2026, 5, 1));
++    expect(monthCells({ year: 2028, month: 2 }).filter((c) => c != null)).toHaveLength(29);
++  });
++
++  it('shifts across years and compares', () => {
++    expect(shiftMonth({ year: 2026, month: 12 }, 1)).toEqual({ year: 2027, month: 1 });
++    expect(shiftMonth({ year: 2026, month: 1 }, -1)).toEqual({ year: 2025, month: 12 });
++    expect(shiftMonth({ year: 2026, month: 10 }, -22)).toEqual({ year: 2024, month: 12 });
++    expect(compareMonth({ year: 2026, month: 10 }, { year: 2026, month: 9 })).toBe(1);
++    expect(monthOf(oct5 + DAY - 1)).toEqual({ year: 2026, month: 10 });
++  });
++
++  it('parses and formats YYYY-MM', () => {
++    expect(formatYearMonth({ year: 2026, month: 3 })).toBe('2026-03');
++    expect(parseYearMonth('2026-03')).toEqual({ year: 2026, month: 3 });
++    expect(parseYearMonth('2026-3')).toEqual({ year: 2026, month: 3 });
++    for (const bad of ['', '2026', '2026-13', '2026-00', '26-10', '1999-01', 'abc']) expect(parseYearMonth(bad)).toBeNull();
++  });
++});
+diff --git a/src/lib/calendar.ts b/src/lib/calendar.ts
+new file mode 100644
+index 0000000..18128fd
+--- /dev/null
++++ b/src/lib/calendar.ts
+@@ -0,0 +1,145 @@
++import type { Bet } from './bets';
++import { DAY_MS, daysInMonth } from './dates';
++
++/**
++ * The P/L calendar: closed positions grouped by UTC trading day, split by how they ended.
++ *
++ * A position belongs to the UTC day it traded on (`dayOpen`): positions never outlive their day (they settle at the
++ * day close at the latest), so this is also the day its result landed in the wallet. Waiting / cancelled / expired
++ * orders have no result and are left out. Totals are sums of each position's net result (`pnl`: after fees and
++ * funding), the same number Order History and the wallet use.
++ */
++
++export interface Bucket {
++  count: number;
++  pnl: number;
++}
++
++export interface DayTotals {
++  /** 00:00 UTC of the day, ms. */
++  dayOpen: number;
++  /** Ended at the take profit. */
++  tp: Bucket;
++  /** Ended at the stop loss. */
++  sl: Bucket;
++  /** Settled at the day close (no TP / SL hit). */
++  close: Bucket;
++  /** Closed by you. */
++  manual: Bucket;
++  /** Liquidated. */
++  liq: Bucket;
++  /** Every closed position of the day. */
++  net: number;
++  count: number;
++  /** Positions with a net result above 0 (the app's Win). */
++  wins: number;
++}
++
++const round2 = (v: number) => Math.round(v * 100) / 100;
++const empty = (): Bucket => ({ count: 0, pnl: 0 });
++const add = (k: Bucket, pnl: number) => {
++  k.count += 1;
++  k.pnl = round2(k.pnl + pnl);
++};
++
++export const emptyDay = (dayOpen: number): DayTotals => ({
++  dayOpen, tp: empty(), sl: empty(), close: empty(), manual: empty(), liq: empty(), net: 0, count: 0, wins: 0,
++});
++
++/** 00:00 UTC of the day a position traded on. */
++export const tradeDay = (b: Pick<Bet, 'dayOpen'>): number => Math.floor(b.dayOpen / DAY_MS) * DAY_MS;
++
++/** Closed positions only (they have a result). */
++export const isClosed = (b: Bet): boolean => b.status === 'settled';
++
++/** Totals per UTC day (keyed by `dayOpen`), for closed positions only. */
++export function dailyTotals(bets: Bet[]): Map<number, DayTotals> {
++  const days = new Map<number, DayTotals>();
++  for (const b of bets) {
++    if (!isClosed(b)) continue;
++    const key = tradeDay(b);
++    let d = days.get(key);
++    if (!d) days.set(key, (d = emptyDay(key)));
++    const pnl = b.pnl ?? 0;
++    const reason = b.reason ?? 'close';
++    add(reason === 'target' ? d.tp : reason === 'stop' ? d.sl : reason === 'liquidated' ? d.liq : reason === 'manual' ? d.manual : d.close, pnl);
++    d.net = round2(d.net + pnl);
++    d.count += 1;
++    if (pnl > 0) d.wins += 1;
++  }
++  return days;
++}
++
++export interface PeriodTotals extends Omit<DayTotals, 'dayOpen'> {
++  /** Days with at least one closed position. */
++  days: number;
++  /** Days that ended above / below 0 net. */
++  greenDays: number;
++  redDays: number;
++  best: DayTotals | null;
++  worst: DayTotals | null;
++}
++
++/** Add up several days (e.g. a month). */
++export function sumDays(days: DayTotals[]): PeriodTotals {
++  const t: PeriodTotals = { ...emptyDay(0), days: 0, greenDays: 0, redDays: 0, best: null, worst: null };
++  for (const d of days) {
++    if (!d.count) continue;
++    for (const k of ['tp', 'sl', 'close', 'manual', 'liq'] as const) {
++      t[k] = { count: t[k].count + d[k].count, pnl: round2(t[k].pnl + d[k].pnl) };
++    }
++    t.net = round2(t.net + d.net);
++    t.count += d.count;
++    t.wins += d.wins;
++    t.days += 1;
++    if (d.net > 0) t.greenDays += 1;
++    if (d.net < 0) t.redDays += 1;
++    if (!t.best || d.net > t.best.net) t.best = d;
++    if (!t.worst || d.net < t.worst.net) t.worst = d;
++  }
++  return t;
++}
++
++export interface YearMonth {
++  year: number;
++  /** 1-12 */
++  month: number;
++}
++
++export const monthOf = (ms: number): YearMonth => {
++  const d = new Date(ms);
++  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
++};
++
++export function shiftMonth(ym: YearMonth, delta: number): YearMonth {
++  const i = ym.year * 12 + (ym.month - 1) + delta;
++  return { year: Math.floor(i / 12), month: (i % 12) + 1 };
++}
++
++export const compareMonth = (a: YearMonth, b: YearMonth) => (a.year - b.year) * 12 + (a.month - b.month);
++
++/** "2026-10" */
++export const formatYearMonth = (ym: YearMonth) => `${ym.year}-${String(ym.month).padStart(2, '0')}`;
++
++/** "2026-10" / "2026-1" → { year, month }; anything else (or a year outside 2000-2999) → null. */
++export function parseYearMonth(s: string): YearMonth | null {
++  const m = /^(\d{4})-(\d{1,2})$/.exec(s.trim());
++  if (!m) return null;
++  const year = +m[1];
++  const month = +m[2];
++  return year >= 2000 && year <= 2999 && month >= 1 && month <= 12 ? { year, month } : null;
++}
++
++/**
++ * The month as calendar rows, weeks starting on Monday: each cell is a day's 00:00 UTC (ms) or null for the blanks
++ * before the 1st and after the last day. Always whole weeks (length is a multiple of 7).
++ */
++export function monthCells(ym: YearMonth): (number | null)[] {
++  const first = Date.UTC(ym.year, ym.month - 1, 1);
++  const lead = (new Date(first).getUTCDay() + 6) % 7; // Monday = 0
++  const n = daysInMonth(ym.year, ym.month);
++  const cells: (number | null)[] = Array.from({ length: lead }, () => null);
++  for (let i = 0; i < n; i++) cells.push(first + i * DAY_MS);
++  while (cells.length % 7) cells.push(null);
++  return cells;
++}
+diff --git a/src/lib/coinRoute.test.ts b/src/lib/coinRoute.test.ts
+index dbd146f..ec82585 100644
+--- a/src/lib/coinRoute.test.ts
++++ b/src/lib/coinRoute.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { coinFromHash, coinHash } from './coinRoute';
++import { calendarFromHash, calendarHash, coinFromHash, coinHash } from './coinRoute';
+ 
+ describe('coinFromHash', () => {
+   it('reads the coin, any case or pair spelling', () => {
+@@ -15,6 +15,8 @@ describe('coinFromHash', () => {
+     expect(coinFromHash('#/')).toBeNull();
+     expect(coinFromHash('#/history')).toBeNull();
+     expect(coinFromHash('#/dashboard')).toBeNull();
++    expect(coinFromHash('#/calendar')).toBeNull();
++    expect(coinFromHash('#/Calendar/2026-10')).toBeNull();
+     expect(coinFromHash('#/USDT')).toBeNull();
+     expect(coinFromHash('#/b')).toBeNull();
+     expect(coinFromHash('#/%E0%A4%A')).toBeNull();
+@@ -24,3 +26,22 @@ describe('coinFromHash', () => {
+     expect(coinFromHash(coinHash('PEPE'))).toBe('PEPE');
+   });
+ });
++
++describe('calendarFromHash', () => {
++  it('reads the calendar page and its month', () => {
++    expect(calendarFromHash('#/calendar')).toEqual({ month: null });
++    expect(calendarFromHash('#/Calendar/2026-10')).toEqual({ month: { year: 2026, month: 10 } });
++    expect(calendarFromHash('#calendar/2026-1')).toEqual({ month: { year: 2026, month: 1 } });
++    expect(calendarFromHash('#/calendar/junk')).toEqual({ month: null });
++  });
++  it('is null for coins and other pages', () => {
++    expect(calendarFromHash('#/BTC')).toBeNull();
++    expect(calendarFromHash('#/history')).toBeNull();
++    expect(calendarFromHash('')).toBeNull();
++  });
++  it('round-trips with calendarHash', () => {
++    expect(calendarHash()).toBe('#/calendar');
++    expect(calendarHash({ year: 2026, month: 3 })).toBe('#/calendar/2026-03');
++    expect(calendarFromHash(calendarHash({ year: 2026, month: 3 }))).toEqual({ month: { year: 2026, month: 3 } });
++  });
++});
+diff --git a/src/lib/coinRoute.ts b/src/lib/coinRoute.ts
+index 8b57b43..a2b669d 100644
+--- a/src/lib/coinRoute.ts
++++ b/src/lib/coinRoute.ts
+@@ -1,13 +1,14 @@
+ import type { CoinId } from './types';
+ import { normalizeCoin } from './recentCoins';
++import { formatYearMonth, parseYearMonth, type YearMonth } from './calendar';
+ 
+ /**
+  * The coin on screen lives in the address: #/BTC, #/ETH, #/WIF… so a coin can be bookmarked, shared or opened in a
+  * new tab, and Back / Forward walk through the coins you looked at. Hash-based, so it works on any static host.
+  */
+ 
+-/** Words that were pages, never coins. */
+-const RESERVED = new Set(['HISTORY', 'DASHBOARD']);
++/** Page names (old and current), never coins. */
++const RESERVED = new Set(['HISTORY', 'DASHBOARD', 'CALENDAR']);
+ 
+ /** "#/btc", "#/BTCUSDT", "#/btc-usdt" → "BTC"; "", "#/", "#/history", junk → null. */
+ export function coinFromHash(hash: string): CoinId | null {
+@@ -24,3 +25,16 @@ export function coinFromHash(hash: string): CoinId | null {
+ 
+ /** The canonical address for a coin: "#/BTC". */
+ export const coinHash = (coin: CoinId) => `#/${coin}`;
++
++/**
++ * The P/L calendar page: #/calendar (this month) or #/calendar/2026-10 (that month). Any case. Returns null for any
++ * other address; `month` is null when it's missing or not a valid YYYY-MM.
++ */
++export function calendarFromHash(hash: string): { month: YearMonth | null } | null {
++  const [page, month] = hash.replace(/^#\/?/, '').split('?')[0].split('/');
++  if ((page ?? '').toLowerCase() !== 'calendar') return null;
++  return { month: month ? parseYearMonth(month) : null };
++}
++
++/** The canonical address of the calendar: "#/calendar" or "#/calendar/2026-10". */
++export const calendarHash = (month: YearMonth | null = null) => (month ? `#/calendar/${formatYearMonth(month)}` : '#/calendar');
+diff --git a/src/styles.css b/src/styles.css
+index 237b667..49dbfed 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -484,3 +484,64 @@ button, select, input { font: inherit; }
+ .wallet-breakdown-total dt { color: var(--text-2); }
+ /* Open total next to the positions tabs */
+ .pos-sum { margin-left: auto; margin-right: 8px; color: var(--muted); }
++
++/* Page nav (header): Trade | Calendar */
++.main-nav { margin-right: auto; }
++.main-nav .seg-btn { display: inline-flex; align-items: center; text-decoration: none; }
++.main-nav .seg-btn[aria-current='page'] { background: var(--border-strong); color: var(--text); }
++.main-nav .seg-btn:not([aria-current='page']):hover { color: var(--text-2); }
++
++/* P/L calendar */
++.cal-page { display: flex; flex-direction: column; gap: 20px; }
++.cal-card, .cal-detail { padding: 20px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
++.cal-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; }
++.cal-month { display: flex; align-items: center; gap: 8px; }
++.cal-title { margin: 0; min-width: 170px; text-align: center; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
++.icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
++.cal-stats dd + dd { margin-top: 1px; }
++.cal-stat-sub { font-family: var(--sans); font-weight: 400; font-size: 12px; }
++.cal-grid { display: flex; flex-direction: column; gap: 4px; }
++.cal-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
++.cal-wd { padding: 0 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
++.cal-cell {
++  min-height: 96px; min-width: 0; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg);
++  display: flex; flex-direction: column; align-items: stretch; gap: 4px; text-align: left; color: var(--text); cursor: pointer; overflow: hidden;
++}
++button.cal-cell:hover:not(:disabled) { border-color: var(--muted); }
++.cal-cell:disabled { cursor: default; opacity: 0.45; }
++.cal-cell[aria-selected='true'] { border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); }
++.cal-blank { background: transparent; border-color: transparent; cursor: default; }
++.cal-day { font-size: 13px; font-weight: 600; color: var(--text-2); }
++.cal-cell[data-today] .cal-day { display: inline-grid; place-items: center; align-self: flex-start; min-width: 22px; height: 22px; padding: 0 4px; border-radius: 999px; background: var(--text); color: var(--bg); }
++.cal-net { font-size: 15px; font-weight: 600; white-space: nowrap; }
++.cal-short { display: none; }
++.cal-lines { display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
++.cal-line { display: flex; align-items: baseline; gap: 6px; font-size: 12px; white-space: nowrap; }
++.cal-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); }
++.cal-n { color: var(--text-2); font-variant-numeric: tabular-nums; }
++.cal-amt { margin-left: auto; }
++.cal-other { font-size: 11px; white-space: nowrap; }
++.cal-note { margin: 0; }
++.cal-detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; }
++.cal-detail-title { margin: 0; font-size: 16px; font-weight: 600; }
++.cal-chips { display: flex; flex-wrap: wrap; gap: 6px; }
++.cal-chip { display: inline-flex; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-2); }
++
++/* Narrow: shorter amounts; phones: just the day, the net and the TP / SL counts. */
++@media (max-width: 1099px) {
++  .cal-full { display: none; }
++  .cal-short { display: inline; }
++}
++@media (max-width: 640px) {
++  .cal-card, .cal-detail { padding: 14px; }
++  .cal-title { min-width: 0; font-size: 17px; }
++  .cal-row { gap: 3px; }
++  .cal-grid { gap: 3px; }
++  .cal-wd { padding: 0 2px 2px; font-size: 10px; text-align: center; }
++  .cal-cell { min-height: 64px; padding: 5px 3px; gap: 2px; align-items: center; text-align: center; }
++  .cal-net { font-size: 11px; }
++  .cal-amt, .cal-other { display: none; }
++  .cal-lines { flex-direction: row; justify-content: center; gap: 4px; }
++  .cal-line { gap: 2px; font-size: 10px; }
++  .cal-tag { font-size: 9px; }
++}

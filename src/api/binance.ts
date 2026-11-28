@@ -1,12 +1,12 @@
 import type { Candle } from '../lib/types';
 import { DAY_MS, monthRangeUTC } from '../lib/dates';
 import type { Interval } from '../lib/intervals';
+import { restBase } from './source';
 
 /**
- * Binance USDⓈ-M futures market data (`/fapi/v1/...`). In dev, `/binance` is proxied to https://fapi.binance.com
- * (vite.config.ts); a production build can point VITE_BINANCE_BASE straight at it (it allows CORS).
+ * Binance USDⓈ-M futures market data (`/fapi/v1/...`). The base URL comes from source.ts: real Binance
+ * (in dev, `/binance` proxied to https://fapi.binance.com by vite.config.ts), or the testnet when that's unreachable.
  */
-const BASE: string = (import.meta.env?.VITE_BINANCE_BASE as string | undefined) ?? '/binance';
 
 /** Raw kline row as Binance returns it: numbers for times, strings for prices. */
 export type RawKline = [
@@ -87,7 +87,7 @@ export async function fetchKlines(q: KlineQuery, fetchImpl: typeof fetch = fetch
   if (q.endTime != null) params.set('endTime', String(q.endTime));
   let res: Response;
   try {
-    res = await fetchImpl(`${BASE}/fapi/v1/klines?${params}`, { signal: q.signal });
+    res = await fetchImpl(`${restBase()}/fapi/v1/klines?${params}`, { signal: q.signal });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     throw new BinanceError('Could not reach Binance. Check your connection and retry.', 'network');
@@ -168,7 +168,7 @@ export async function fetchRecentDays(
 
 /** Binance's server time in ms (GET /fapi/v1/time). Used to show "Binance time" and the UTC day close accurately. */
 export async function fetchServerTime(signal?: AbortSignal): Promise<number> {
-  const res = await fetch(`${BASE}/fapi/v1/time`, { signal });
+  const res = await fetch(`${restBase()}/fapi/v1/time`, { signal });
   if (!res.ok) throw new BinanceError(`Binance time request failed (HTTP ${res.status}).`, 'server', res.status);
   const body = (await res.json()) as { serverTime?: number };
   if (typeof body.serverTime !== 'number') throw new BinanceError('Binance time response was malformed.', 'server');
@@ -212,7 +212,7 @@ let symbolsPromise: Promise<FuturesSymbol[]> | null = null;
 /** Every tradable USDT perpetual. Fetched once per session (the response is ~1 MB); a failure can be retried. */
 export function fetchFuturesSymbols(fetchImpl: typeof fetch = fetch): Promise<FuturesSymbol[]> {
   symbolsPromise ??= (async () => {
-    const res = await fetchImpl(`${BASE}/fapi/v1/exchangeInfo`);
+    const res = await fetchImpl(`${restBase()}/fapi/v1/exchangeInfo`);
     if (!res.ok) throw errorFor(res.status, await res.json().catch(() => undefined));
     return parseFuturesSymbols(await res.json());
   })().catch((e) => {

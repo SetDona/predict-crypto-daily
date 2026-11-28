@@ -26,6 +26,11 @@ button, select, input { font: inherit; }
 .container { width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
 .mono { font-family: var(--mono); }
+.source-badge {
+  display: inline-block; margin-left: 10px; padding: 2px 8px; vertical-align: middle;
+  border: 1px solid var(--down); border-radius: 999px; color: var(--down);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; cursor: help;
+}
 .muted { color: var(--muted); }
 .dim { color: var(--dim); }
 .small { font-size: 13px; }

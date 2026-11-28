@@ -7,4 +7,6 @@ interface ImportMeta {
 }
 interface ImportMetaEnv {
   readonly VITE_BINANCE_WS?: string;
+  readonly VITE_BINANCE_FALLBACK_BASE?: string;
+  readonly VITE_BINANCE_FALLBACK_WS?: string;
 }

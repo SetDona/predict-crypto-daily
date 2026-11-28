@@ -22,6 +22,7 @@ import { forecastTomorrow, type Forecast } from './lib/forecast';
 import { QUOTE, type Candle, type CoinId, type GraphMode } from './lib/types';
 import { fmtPrice } from './lib/format';
 import { addRecentCoin, clearRecentCoins, loadRecentCoins } from './lib/recentCoins';
+import { currentSource } from './api/source';
 
 /** Days in view when a coin opens (today included); the wheel / a pinch zooms between MIN and MAX. */
 const CHART_DAYS = 30;
@@ -184,7 +185,14 @@ export default function App() {
           <div className="brand">
             <Logo />
             <div>
-              <h1>Crypto Daily</h1>
+              <h1>
+                Crypto Daily
+                {currentSource().kind === 'testnet' && (
+                  <span className="source-badge" title="Binance isn't reachable from this network, so prices come from the Binance futures testnet. They roughly track the real market but aren't real.">
+                    Testnet data
+                  </span>
+                )}
+              </h1>
               <div className="muted small">Binance · {intraday ? `${intervalLabel(interval)} chart · daily positions` : 'daily candles (1D)'}</div>
             </div>
           </div>
